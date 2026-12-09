@@ -39,6 +39,7 @@ npm run dev            # API on :3001, Vite dev server alongside it
 | `GEMINI_TRANSCRIBE_THINKING` | Thinking budget for transcription: `0` off (default), `-1` model default, or a token count |
 | `GEMINI_CHECK_MODEL` | Model that listens back to each Gemini transition to confirm it says only its line (default `gemini-3.5-flash`) |
 | `FFMPEG_PATH` | Optional ffmpeg binary; defaults to the bundled `ffmpeg-static` |
+| `AUDIO_CACHE_GB` | Disk space for the transcribed audio kept for cutting (default 10) |
 | `TRANSITION_VOICE` | `auto`, `local`, `elevenlabs`, `gemini` or `off` for smooth-transition voices |
 | `VOICE_CLONE_SERVER` | URL of `voice-server/` running on your machine |
 | `VOICE_SERVER_TOKEN` | Optional shared secret for the voice server |
@@ -89,9 +90,19 @@ router forwards TCP 8087 to this host). Set `AUTH_PASSWORD` in `.env` first.
 3. `server/lib/cutPlanner.js` fits those passages to the target length: every beat's essential passage goes in
    first (shortened proportionally if they overshoot, so later beats and the ending are never crowded out), then
    supporting passages as room allows, all on segment boundaries so clips never start mid-sentence.
+   **Ads stay out:** the cut model first maps every ad break, sponsor read, promo and housekeeping stretch, and a
+   keyword check catches promo codes, "brought to you by" and the like. No clip may contain, merge across or be
+   padded into those lines.
 4. ffmpeg renders the clips into one MP3 with short fades between them, saved under `server/data/cuts/` and served from `/api/cuts/:id/audio`.
 
 Cuts are cached per episode, length and preference text; **Redo** asks Gemini for a fresh edit.
+
+**Why the transcribed audio is kept:** podcast hosts insert ads dynamically, so each download of an episode can
+carry different ads of different lengths, which shifts every timestamp after the first ad break. Cutting a fresh
+download with an older transcript would land clips in the middle of the new ads. So the exact file each
+transcript was made from is kept in `server/data/audio/` (least-recently-used files are pruned past
+`AUDIO_CACHE_GB`, default 10), and cuts are made from it. If it's gone and a fresh download's length doesn't
+match the transcript, that copy is re-transcribed before cutting.
 
 ### Smooth transitions (optional)
 

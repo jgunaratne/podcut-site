@@ -22,10 +22,53 @@ export function buildIndexedTranscript(segments, maxChars = 400000, { speakers =
   return out;
 }
 
+// Phrases that only show up in ad reads and promos. Kept narrow on purpose: an episode *about*
+// advertising should still be cuttable, so generic words like "sponsor" alone don't count.
+const AD_PATTERNS = [
+  /\b(promo|discount|coupon|offer) code\b/i,
+  /\buse (the )?code\b/i,
+  /\bbrought to you by\b/i,
+  /\b(this|today's) (episode|show|podcast) is (sponsored|supported|brought to you) by\b/i,
+  /\bsupport for (this|the) (show|podcast|episode) comes from\b/i,
+  /\bsponsored by\b/i,
+  /\b(thanks|thank you) to (our|today's) sponsors?\b/i,
+  /\bfree trial\b/i,
+  /\b\d+\s?(%|percent) off\b/i,
+  /\b(dot ?com|\.com) ?(slash|\/) ?\w+/i,
+  /\bterms (and conditions )?apply\b/i,
+  /\bwe'?ll be right back\b|\bafter (this|the) (short )?break\b|\bstay with us\b/i,
+];
+
+/** True when a transcript line reads like an ad or promo. */
+export const looksLikeAd = (text) => AD_PATTERNS.some((re) => re.test(String(text || '')));
+
+/**
+ * Segment indices that must never be in a cut: Gemini's ad breaks plus any line matching the
+ * ad patterns. A keyword hit also takes its immediate neighbours, since ad reads run for a few lines.
+ */
+export function adSegments(segments, adBreaks = []) {
+  const blocked = new Set();
+  const last = segments.length - 1;
+  for (const b of adBreaks || []) {
+    let a = Number.parseInt(b.startSegment, 10);
+    let z = Number.parseInt(b.endSegment, 10);
+    if (!Number.isFinite(a) || !Number.isFinite(z)) continue;
+    if (a > z) [a, z] = [z, a];
+    for (let i = Math.max(0, a); i <= Math.min(last, z); i++) blocked.add(i);
+  }
+  segments.forEach((seg, i) => {
+    if (!looksLikeAd(seg.text)) return;
+    for (let j = Math.max(0, i - 1); j <= Math.min(last, i + 1); j++) blocked.add(j);
+  });
+  return blocked;
+}
+
 const rangeDuration = (segments, r) => segments[r.end].end - segments[r.start].start;
 
-/** Clamp, de-duplicate and merge overlapping ranges. Keeps the best (lowest) priority. */
-export function normalizeRanges(segments, picks) {
+const MIN_PIECE_SEC = 8; // a range split around an ad keeps only pieces at least this long
+
+/** Clamp, drop ad lines, de-duplicate and merge overlapping ranges. Keeps the best (lowest) priority. */
+export function normalizeRanges(segments, picks, blocked = new Set()) {
   const last = segments.length - 1;
   const ranges = [];
   for (const p of picks || []) {
@@ -35,13 +78,22 @@ export function normalizeRanges(segments, picks) {
     if (start > end) [start, end] = [end, start];
     start = Math.max(0, Math.min(last, start));
     end = Math.max(0, Math.min(last, end));
-    ranges.push({
-      start,
-      end,
+    const meta = {
       priority: Number.isFinite(Number(p.priority)) ? Number(p.priority) : 99,
       title: String(p.title || '').trim(),
       reason: String(p.reason || '').trim(),
-    });
+    };
+    // Split around any ad lines inside the pick.
+    let pieceStart = null;
+    for (let i = start; i <= end + 1; i++) {
+      const ok = i <= end && !blocked.has(i);
+      if (ok && pieceStart === null) pieceStart = i;
+      if (!ok && pieceStart !== null) {
+        const piece = { start: pieceStart, end: i - 1, ...meta };
+        if (rangeDuration(segments, piece) >= MIN_PIECE_SEC || (pieceStart === start && i - 1 === end)) ranges.push(piece);
+        pieceStart = null;
+      }
+    }
   }
   ranges.sort((a, b) => a.start - b.start);
   const merged = [];
@@ -70,8 +122,8 @@ const totalOf = (segments, ranges) =>
  *  2. if still short, grow the chosen ranges outward, segment by segment
  *  3. merge ranges that ended up touching
  */
-export function fitRanges(segments, picks, targetSec) {
-  const ranges = normalizeRanges(segments, picks);
+export function fitRanges(segments, picks, targetSec, { blocked = new Set() } = {}) {
+  const ranges = normalizeRanges(segments, picks, blocked);
   if (!ranges.length) throw new Error('Gemini did not return any usable sections');
 
   // Priority 1 = each beat's essential passage, so all of those go in before any extras.
@@ -115,8 +167,8 @@ export function fitRanges(segments, picks, targetSec) {
     chosen.push({ ...r, end });
   }
 
-  // Grow outward if we're short of the target.
-  const taken = (i) => chosen.some((r) => i >= r.start && i <= r.end);
+  // Grow outward if we're short of the target — never into an ad.
+  const taken = (i) => blocked.has(i) || chosen.some((r) => i >= r.start && i <= r.end);
   let grew = true;
   while (totalOf(segments, chosen) < targetSec * 0.97 && grew) {
     grew = false;
@@ -142,7 +194,9 @@ export function fitRanges(segments, picks, targetSec) {
   const merged = [];
   for (const r of chosen) {
     const prev = merged[merged.length - 1];
-    if (prev && (r.start <= prev.end + 1 || segments[r.start].start - segments[prev.end].end < MERGE_GAP_SEC)) {
+    const between = prev ? [...Array(Math.max(0, r.start - prev.end - 1)).keys()].map((k) => prev.end + 1 + k) : [];
+    if (prev && !between.some((i) => blocked.has(i)) &&
+        (r.start <= prev.end + 1 || segments[r.start].start - segments[prev.end].end < MERGE_GAP_SEC)) {
       prev.end = Math.max(prev.end, r.end);
       if (r.priority < prev.priority) { prev.title = r.title || prev.title; prev.reason = r.reason || prev.reason; prev.priority = r.priority; }
     } else {
@@ -174,7 +228,7 @@ export function clipsDuration(clips) {
  * Grow clips forward (continuing the speaker's thought, never into the next clip)
  * until extraSec is used up. Used after spoken transitions are measured.
  */
-export function extendClips(segments, clips, extraSec) {
+export function extendClips(segments, clips, extraSec, { blocked = new Set() } = {}) {
   let left = extraSec;
   let grew = true;
   const out = clips.map((c) => ({ ...c }));
@@ -183,7 +237,7 @@ export function extendClips(segments, clips, extraSec) {
     for (let i = 0; i < out.length && left > 0; i++) {
       const next = out[i].endSegment + 1;
       const limit = i < out.length - 1 ? out[i + 1].startSegment - 2 : segments.length - 1;
-      if (next > limit) continue;
+      if (next > limit || blocked.has(next)) continue;
       const add = segments[next].end - segments[out[i].endSegment].end;
       if (add > left) continue;
       out[i].endSegment = next;

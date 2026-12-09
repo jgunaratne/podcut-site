@@ -5,7 +5,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import db from '../db.js';
-import { buildIndexedTranscript, fitRanges, clipsDuration, extendClips, formatTime } from '../lib/cutPlanner.js';
+import { buildIndexedTranscript, fitRanges, clipsDuration, extendClips, adSegments, formatTime } from '../lib/cutPlanner.js';
+import { cachedAudioPath, keepAudio } from '../lib/audioCache.js';
 import { downloadAudio, renderCut, snapClipsToPauses, VOICE_TAIL_SEC, probeDuration, extractSample, SMOOTH_GAP_SEC } from '../lib/audio.js';
 import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
 import { openVoice, resolveVoice } from '../lib/voice.js';
@@ -25,6 +26,18 @@ const CUT_LOCATION = process.env.VERTEX_CUT_LOCATION || process.env.VERTEX_LOCAT
 const PLAN_SCHEMA = {
   type: 'OBJECT',
   properties: {
+    adBreaks: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          startSegment: { type: 'INTEGER' },
+          endSegment: { type: 'INTEGER' },
+          kind: { type: 'STRING' },
+        },
+        required: ['startSegment', 'endSegment'],
+      },
+    },
     arc: {
       type: 'ARRAY',
       items: {
@@ -54,9 +67,9 @@ const PLAN_SCHEMA = {
       },
     },
   },
-  required: ['arc', 'sections'],
-  // Outline the arc before choosing passages, so the choices follow it.
-  propertyOrdering: ['arc', 'overview', 'sections'],
+  required: ['adBreaks', 'arc', 'sections'],
+  // Map the ads, then outline the arc, before choosing passages, so the choices avoid the one and follow the other.
+  propertyOrdering: ['adBreaks', 'arc', 'overview', 'sections'],
 };
 
 const TRANSITION_SCHEMA = {
@@ -180,6 +193,14 @@ LISTENER PREFERENCES:
 ${preferences?.trim() || 'None — represent the episode faithfully.'}
 (Preferences change emphasis — give those parts more time — but the arc stays intact from start to finish.)
 
+STEP 0 — ads. Before anything else, list every stretch of the transcript that is not part of the episode's content, as adBreaks
+(inclusive startSegment/endSegment line numbers, plus kind). That means: sponsor reads and ads (including ones the host reads in their
+own voice and ones that blend into the conversation, e.g. "speaking of sleep, I've been using…"), mid-roll ad breaks and the lines
+leading into and out of them ("we'll be right back", "and we're back"), promo codes, URLs and offers, promos for other shows or the
+network, Patreon / membership / merch / newsletter / "subscribe and rate us" asks, live-tour and event plugs, and housekeeping.
+Mark the whole stretch from the first line of the read to the last, not just the line with the URL or code. Return [] if there are none.
+None of these lines may appear in any section below.
+
 STEP 1 — arc. Outline the episode as an ordered list of beats from beginning to end: the setup (who, what problem or question),
 each main idea, turning point or argument as it develops, and the resolution / conclusions / takeaways. Typically 5–12 beats.
 For each: beat (2–6 words), idea (one sentence stating the point the listener should come away with), importance (1 = central to the
@@ -195,6 +216,7 @@ STEP 2 — sections. For every beat, choose the passage(s) that convey its idea 
 - Keep the conclusion: the final beat's resolution or takeaway must be in the cut.
 - Each section is a contiguous run of transcript lines (startSegment/endSegment are the inclusive line numbers in square brackets).
   It must start at the beginning of a thought or question and end when it is finished — never mid-sentence.
+- A section must never include or touch an ad break from STEP 0. If an idea is split by an ad, use two sections, one each side.
 - arcIndex: the index (0-based) of the beat in your arc that the section belongs to.
 - title: a 2–6 word chapter title. reason: one short sentence saying which idea it carries.
 - overview: one or two sentences summarising the episode's arc as the condensed version tells it.
@@ -206,9 +228,11 @@ ${transcript}`;
     model: CUT_MODEL, location: CUT_LOCATION, label: 'cut plan',
     input: prompt, schema: PLAN_SCHEMA, config: { temperature: 0.3 },
   });
+  // Ad lines (Gemini's map plus keyword matches) can't be picked, kept inside a pick, or grown into.
+  const blocked = adSegments(segments, plan.adBreaks);
   // Leave room for spoken transitions so the finished file still lands near the target.
-  const clips = fitRanges(segments, plan.sections, targetSec * (reserve ? 0.94 : 1));
-  return { clips, overview: plan.overview || '' };
+  const clips = fitRanges(segments, plan.sections, targetSec * (reserve ? 0.94 : 1), { blocked });
+  return { clips, overview: plan.overview || '', blocked, adBreaks: (plan.adBreaks || []).length };
 }
 
 const textOf = (segments, from, to) =>
@@ -453,7 +477,52 @@ async function pickVoiceSample(episodeFile, samples, workDir, who) {
   return files[0];
 }
 
-async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine }) {
+/**
+ * The audio to cut from, plus segments whose timestamps match it.
+ *
+ * Podcast hosts insert ads dynamically, so every download can carry different ads of different
+ * lengths. Cutting a fresh download with an older transcript's timestamps lands clips in the
+ * middle of the new ads. So: use the exact copy that was transcribed; if it's gone, download one
+ * and, if its length differs from the transcript, transcribe that copy before cutting.
+ */
+async function audioForCut(cutId, { episodeId, audioUrl, episodeTitle, segments, transcriptSec, workDir }) {
+  const cached = cachedAudioPath(episodeId);
+  if (cached) return { file: cached, segments };
+
+  const downloaded = await downloadAudio(audioUrl, cutId);
+  const file = path.join(workDir, path.basename(downloaded));
+  fs.renameSync(downloaded, file);
+  const freshSec = await probeDuration(file);
+  const expected = transcriptSec || segments.at(-1).end;
+  if (Math.abs(freshSec - expected) <= 2) {
+    // Same length as the transcribed copy: keep it so the next cut doesn't download again.
+    try { return { file: keepAudio(episodeId, file), segments }; } catch { return { file, segments }; }
+  }
+
+  console.log(`[cut ${cutId}] This download is ${formatTime(freshSec)} but the transcript is ${formatTime(expected)} — the ads changed; re-transcribing this copy`);
+  setStage(cutId, 'transcribing');
+  const old = db.prepare('SELECT * FROM transcriptions WHERE episode_id = ?').get(episodeId);
+  db.prepare('DELETE FROM transcriptions WHERE episode_id = ?').run(episodeId);
+  try {
+    startTranscriptionJob({ audioUrl, episodeId, podcastId: old?.podcast_id, episodeTitle, fromFile: file });
+    const row = await waitForTranscription(episodeId);
+    const fresh = JSON.parse(row.segments || '[]').filter((x) => Number.isFinite(x.start) && Number.isFinite(x.end));
+    if (!fresh.length) throw new Error('The new transcript has no timestamped segments');
+    return { file: cachedAudioPath(episodeId) || file, segments: fresh, retranscribed: true };
+  } catch (err) {
+    // Put the old transcript back so a failed retry doesn't lose it.
+    if (old?.status === 'completed') {
+      db.prepare('DELETE FROM transcriptions WHERE episode_id = ?').run(episodeId);
+      db.prepare(`INSERT INTO transcriptions (episode_id, podcast_id, episode_title, text, segments, language, duration, processing_time, engine, status)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed')`)
+        .run(episodeId, old.podcast_id, old.episode_title, old.text, old.segments, old.language, old.duration, old.processing_time, old.engine);
+    }
+    throw new Error(`The episode's ads changed since it was transcribed, and re-transcribing failed: ${err.message}`);
+  }
+}
+
+async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegments, transcriptSec, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine }) {
+  let segments = transcriptSegments;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `podcut-${cutId}-`));
   let warning = null;
   const episodeMin = Math.max(1, (segments.at(-1)?.end || targetSec) / 60);
@@ -471,16 +540,18 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
     rendering: { kind: smooth ? 'cut:rendering:smooth' : 'cut:rendering', scale: cutMin, sec: estimate(smooth ? 'cut:rendering:smooth' : 'cut:rendering', cutMin) },
   });
   try {
+    // Audio first: the plan's timestamps have to match the file that gets cut.
+    setStage(cutId, 'downloading');
+    const source = await audioForCut(cutId, { episodeId, audioUrl, episodeTitle, segments, transcriptSec, workDir });
+    const episodeFile = source.file;
+    segments = source.segments;
+
     setStage(cutId, 'planning');
     console.log(`[cut ${cutId}] Planning ${Math.round(targetSec / 60)}-min cut with ${CUT_MODEL}${smooth ? ' (smooth)' : ''}…`);
     const planned = await planCut({ segments, targetSec, preferences, episodeTitle, reserve: smooth });
     let { clips } = planned;
-    const { overview } = planned;
-
-    setStage(cutId, 'downloading');
-    const sourceFile = await downloadAudio(audioUrl, cutId);
-    fs.renameSync(sourceFile, path.join(workDir, path.basename(sourceFile)));
-    const episodeFile = path.join(workDir, path.basename(sourceFile));
+    const { overview, blocked } = planned;
+    console.log(`[cut ${cutId}] Avoiding ${blocked.size} ad/promo lines (${planned.adBreaks} ad breaks)`);
 
     // Spoken bridges (optional)
     const bridges = new Map(); // clip index → { text, file, duration }
@@ -543,7 +614,7 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
       // Spend whatever the transitions didn't use of the reserved time on more of the episode.
       const used = clips.reduce((sum, c) => sum + (c.end - c.start), 0) + (clips.length - 1) * gap
         + [...bridges.values()].reduce((sum, b) => sum + b.duration + VOICE_TAIL_SEC + gap, 0);
-      if (used < targetSec) clips = extendClips(segments, clips, targetSec - used);
+      if (used < targetSec) clips = extendClips(segments, clips, targetSec - used, { blocked });
     }
 
     // End every clip in a real pause, not on the transcript's (often early) timestamp.
@@ -643,7 +714,7 @@ cutRouter.post('/cut', async (req, res) => {
               VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)`)
     .run(cutId, episodeId, episodeTitle || null, targetMinutes, preferences.trim(), smooth ? 1 : 0, needsTranscript ? 'transcribing' : 'queued');
 
-  const job = { audioUrl, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine };
+  const job = { episodeId, audioUrl, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine };
   (async () => {
     try {
       if (needsTranscript) {
@@ -670,7 +741,7 @@ function cutTarget(transcript, targetMinutes) {
   if (targetSec >= sourceSec - 30) {
     throw fail(`This episode is only ${formatTime(sourceSec)} long — pick a shorter length`, 'too_long');
   }
-  return { segments, targetSec };
+  return { segments, targetSec, transcriptSec: transcript.duration || null };
 }
 
 cutRouter.get('/cuts', (req, res) => {

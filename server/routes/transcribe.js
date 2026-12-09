@@ -8,6 +8,7 @@ import db from '../db.js';
 import { geminiConfigured } from '../lib/gemini.js';
 import { transcribeWithGemini } from '../lib/geminiTranscribe.js';
 import { headerDuration } from '../lib/audio.js';
+import { keepAudio, dropAudio } from '../lib/audioCache.js';
 
 export const transcribeRouter = Router();
 
@@ -162,14 +163,26 @@ function transcribeOnGemini(tmpFile, episodeId, note = '') {
 }
 
 // Background transcription processor — fire and forget
-async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle, choice) {
+const MIME_BY_EXT = { '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+
+// fromFile: transcribe an audio file that is already on disk (e.g. the copy a cut downloaded)
+// instead of downloading the episode again, so the transcript matches that exact copy.
+async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle, choice, fromFile) {
   let tmpFile = null;
+  let kept = false;
 
   try {
     setProgress(episodeId, { phase: 'download', startedAt: Date.now() }, 'Finding a transcription engine…');
     const { engine, fellBack } = await pickEngine(choice);
     if (fellBack) console.log(`[${episodeId}] GPU computer unavailable — using Gemini`);
 
+    let audioInfo;
+    let ext;
+    if (fromFile) {
+      tmpFile = fromFile;
+      ext = path.extname(fromFile).toLowerCase() || '.mp3';
+      audioInfo = { ext, mime: MIME_BY_EXT[ext] || 'audio/mpeg' };
+    } else {
     // Download audio with User-Agent and timeout
     console.log(`[${episodeId}] Downloading: ${audioUrl}`);
     setProgress(episodeId, { phase: 'download' }, 'Downloading episode…');
@@ -193,8 +206,8 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
     // Detect audio type from Content-Type header or URL
     const contentType = (audioResponse.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const urlExt = path.extname(new URL(audioUrl.split('?')[0]).pathname).toLowerCase();
-    const audioInfo = AUDIO_TYPES[contentType] || AUDIO_TYPES['audio/mpeg'];
-    const ext = audioInfo.ext || urlExt || '.mp3';
+    audioInfo = AUDIO_TYPES[contentType] || AUDIO_TYPES['audio/mpeg'];
+    ext = audioInfo.ext || urlExt || '.mp3';
 
     tmpFile = os.tmpdir() + `/podcut-${episodeId}-${Date.now()}${ext}`;
 
@@ -207,6 +220,7 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
 
     if (fileSize < 1000) {
       throw new Error(`Downloaded file too small (${fileSize} bytes) — may not be a valid audio file`);
+    }
     }
 
     // Length for the GPU time estimate (Gemini reports its own once decoding starts).
@@ -246,6 +260,14 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
       episodeId
     );
 
+    // Keep this exact copy: cuts must use it, because a fresh download can carry different ads.
+    try {
+      keepAudio(episodeId, tmpFile);
+      kept = true;
+    } catch (err) {
+      console.warn(`[${episodeId}] Could not keep the transcribed audio: ${err.message}`);
+    }
+
     console.log(`[${episodeId}] Transcription saved via ${result.engine} (${result.duration?.toFixed(0)}s audio, ${result.processing_time?.toFixed(1)}s processing)`);
   } catch (err) {
     console.error(`[${episodeId}] Transcription error:`, err.message);
@@ -255,7 +277,8 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
     `).run(err.message || 'Transcription failed', episodeId);
   } finally {
     progress.delete(episodeId);
-    if (tmpFile) {
+    // A file handed in by the caller is theirs to clean up.
+    if (tmpFile && !kept && !fromFile) {
       try { fs.unlinkSync(tmpFile); } catch { }
     }
   }
@@ -265,7 +288,7 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
  * Start transcribing an episode in the background unless it is already done or running.
  * Returns the existing row when there is one worth keeping, otherwise null.
  */
-export function startTranscriptionJob({ audioUrl, episodeId, podcastId, episodeTitle, engine }) {
+export function startTranscriptionJob({ audioUrl, episodeId, podcastId, episodeTitle, engine, fromFile }) {
   const existing = db.prepare('SELECT * FROM transcriptions WHERE episode_id = ?').get(episodeId);
   if (existing && (existing.status === 'completed' || existing.status === 'processing')) return existing;
   // A failed attempt is cleared so it can be retried.
@@ -277,7 +300,7 @@ export function startTranscriptionJob({ audioUrl, episodeId, podcastId, episodeT
   `).run(episodeId, podcastId || null, episodeTitle || null);
 
   // Fire and forget — keeps running if the browser goes away.
-  processTranscription(audioUrl, episodeId, podcastId, episodeTitle, ['gpu', 'gemini'].includes(engine) ? engine : undefined);
+  processTranscription(audioUrl, episodeId, podcastId, episodeTitle, ['gpu', 'gemini'].includes(engine) ? engine : undefined, fromFile);
   return null;
 }
 
@@ -348,5 +371,6 @@ transcribeRouter.get('/transcribe/engine', async (req, res) => {
 
 transcribeRouter.delete('/transcriptions/:episodeId', (req, res) => {
   db.prepare('DELETE FROM transcriptions WHERE episode_id = ?').run(req.params.episodeId);
+  dropAudio(req.params.episodeId); // a re-transcription downloads a fresh copy
   res.json({ ok: true });
 });

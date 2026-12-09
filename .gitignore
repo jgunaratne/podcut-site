@@ -18,6 +18,7 @@ server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
 server/data/cuts/
+server/data/audio/
 voice-server/.venvs/
 voice-server/logs/
 voice-server/state.json
