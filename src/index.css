@@ -1411,3 +1411,7 @@ button { font-family: inherit; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   .transcribe-progress.indeterminate .transcribe-progress-fill { animation: none; width: 100%; opacity: 0.35; }
 }
+
+/* Shared progress bar for transcription, cuts and summaries */
+.job-progress { width: 100%; max-width: 520px; margin: 12px auto 0; }
+.cut-panel .job-progress, .cut-actions + .job-progress { margin: 14px 0 0; max-width: none; }

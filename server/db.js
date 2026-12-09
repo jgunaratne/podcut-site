@@ -86,6 +86,19 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_cuts_episode ON cuts(episode_id);
 `);
 
+// How long each kind of work took, for time estimates. `scale` is what the work grows with
+// (episode minutes, cut minutes, number of voice lines…), so estimates use seconds per unit.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS job_timings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    scale REAL NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_job_timings_kind ON job_timings(kind, id);
+`);
+
 // Cut jobs run in-process, so any still "processing" at startup were interrupted.
 db.prepare(`UPDATE cuts SET status = 'failed', error = 'Interrupted by server restart' WHERE status = 'processing'`).run();
 

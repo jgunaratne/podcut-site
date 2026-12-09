@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { MODELS, generateText } from '../lib/gemini.js';
 import db from '../db.js';
+import { estimate, recordTiming } from '../lib/estimates.js';
+
+const summaryScale = (chars) => Math.max(0.1, Math.min(100000, chars) / 10000);
 
 export const summarizeRouter = Router();
 
@@ -9,6 +12,11 @@ const formatTime = (seconds) => {
   const s = Math.floor(seconds % 60);
   return `${m}:${s.toString().padStart(2, '0')}`;
 };
+
+// How long a summary of this many transcript characters is expected to take.
+summarizeRouter.get('/summarize/estimate', (req, res) => {
+  res.json({ etaSec: Math.round(estimate('summary', summaryScale(Number(req.query.chars) || 50000))) });
+});
 
 summarizeRouter.post('/summarize', async (req, res) => {
   const { episodeId, text, segments, force } = req.body;
@@ -50,7 +58,9 @@ ${transcript.slice(0, 100000)}`;
 
     console.log(`Summarizing episode ${episodeId} (${transcript.length} chars)...`);
 
+    const started = Date.now();
     const summary = await generateText({ model: MODELS.summary, input: prompt, label: 'summary' });
+    recordTiming('summary', (Date.now() - started) / 1000, summaryScale(transcript.length));
 
     // Cache the summary in the database
     db.prepare('UPDATE transcriptions SET summary = ? WHERE episode_id = ?').run(summary, episodeId);

@@ -10,6 +10,7 @@ import { downloadAudio, renderCut, probeDuration, extractSample, SMOOTH_GAP_SEC 
 import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
 import { openVoice, resolveVoice } from '../lib/voice.js';
 import os from 'os';
+import { estimate, recordTiming, progressShape } from '../lib/estimates.js';
 
 export const cutRouter = Router();
 
@@ -91,7 +92,52 @@ const cutKey = (episodeId, minutes, preferences, smooth, engine) =>
     .update(`${episodeId}|${minutes}|${(preferences || '').trim().toLowerCase()}${smooth ? `|smooth${engine ? `|${engine}` : ''}` : ''}`)
     .digest('hex').slice(0, 16);
 
-const setStage = (id, stage) => db.prepare('UPDATE cuts SET stage = ? WHERE id = ?').run(stage, id);
+// Live progress for running cuts: which stage, when it started, and the estimated length of each
+// stage still to come, so the UI can show time left. Finished stages are timed for next time.
+const progress = new Map(); // cutId → { startedAt, stage, stageStartedAt, plan: { stage: { kind, scale, sec } } }
+
+function startProgress(cutId, plan) {
+  progress.set(cutId, { startedAt: Date.now(), stage: null, stageStartedAt: Date.now(), plan });
+}
+
+/** Re-estimate a stage once its size is known (e.g. the number of voice lines). */
+function replan(cutId, stage, kind, scale) {
+  const p = progress.get(cutId);
+  if (!p) return;
+  if (kind && scale > 0) p.plan[stage] = { kind, scale, sec: estimate(kind, scale) };
+  else delete p.plan[stage];
+}
+
+function finishStage(p) {
+  const step = p?.stage && p.plan[p.stage];
+  if (step) recordTiming(step.kind, (Date.now() - p.stageStartedAt) / 1000, step.scale);
+}
+
+const setStage = (id, stage) => {
+  db.prepare('UPDATE cuts SET stage = ? WHERE id = ?').run(stage, id);
+  const p = progress.get(id);
+  if (!p) return;
+  finishStage(p);
+  if (stage === 'done') { progress.delete(id); return; }
+  p.stage = stage;
+  p.stageStartedAt = Date.now();
+};
+
+function progressView(id) {
+  const p = progress.get(id);
+  if (!p) return null;
+  const stages = Object.keys(p.plan);
+  const here = stages.indexOf(p.stage);
+  const inStage = (Date.now() - p.stageStartedAt) / 1000;
+  let eta = 0;
+  stages.forEach((name, k) => {
+    if (k < here) return;
+    const sec = p.plan[name].sec;
+    // A stage running over its estimate is assumed to be nearly done rather than going negative.
+    eta += k === here ? Math.max(sec * 0.1, sec - inStage) : sec;
+  });
+  return progressShape((Date.now() - p.startedAt) / 1000, eta);
+}
 
 function serialize(row) {
   if (!row) return null;
@@ -105,6 +151,7 @@ function serialize(row) {
     stage: row.stage,
     createdAt: row.created_at,
   };
+  if (row.status === 'processing') base.progress = progressView(row.id);
   if (row.status === 'failed') return { ...base, error: row.error };
   if (row.status !== 'completed') return base;
   return {
@@ -366,6 +413,20 @@ async function pickVoiceSample(episodeFile, samples, workDir) {
 async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth, engine }) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `podcut-${cutId}-`));
   let warning = null;
+  const episodeMin = Math.max(1, (segments.at(-1)?.end || targetSec) / 60);
+  const cutMin = targetSec / 60;
+  // Rough guess at spoken lines until the transitions are written (about one per three clips).
+  const guessLines = Math.max(1, Math.round(cutMin / 3));
+  const voiceKind = smooth ? `cut:voice:${(await resolveVoice(engine).catch(() => ({}))).provider || 'gemini'}` : null;
+  startProgress(cutId, {
+    planning: { kind: 'cut:planning', scale: episodeMin, sec: estimate('cut:planning', episodeMin) },
+    downloading: { kind: 'cut:downloading', scale: episodeMin, sec: estimate('cut:downloading', episodeMin) },
+    ...(smooth ? {
+      transitions: { kind: 'cut:transitions', scale: episodeMin, sec: estimate('cut:transitions', episodeMin) },
+      voice: { kind: voiceKind, scale: guessLines, sec: estimate(voiceKind, guessLines) },
+    } : {}),
+    rendering: { kind: smooth ? 'cut:rendering:smooth' : 'cut:rendering', scale: cutMin, sec: estimate(smooth ? 'cut:rendering:smooth' : 'cut:rendering', cutMin) },
+  });
   try {
     setStage(cutId, 'planning');
     console.log(`[cut ${cutId}] Planning ${Math.round(targetSec / 60)}-min cut with ${CUT_MODEL}${smooth ? ' (smooth)' : ''}…`);
@@ -384,9 +445,10 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
       try {
         setStage(cutId, 'transitions');
         const t = await planTransitions({ segments, clips, episodeTitle });
+        const { provider, detail: voiceDetail } = await resolveVoice(engine);
+        replan(cutId, 'voice', t.lines.size ? `cut:voice:${provider || 'gemini'}` : null, t.lines.size);
         if (t.lines.size) {
           setStage(cutId, 'voice');
-          const { provider, detail: voiceDetail } = await resolveVoice(engine);
           if (!provider) throw new Error(voiceDetail || 'No transition voice is available');
           const sample = await pickVoiceSample(episodeFile, t.samples, workDir);
           console.log(`[cut ${cutId}] Voice: ${t.mainSpeaker || 'main speaker'}, sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
@@ -415,6 +477,9 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
           console.log(`[cut ${cutId}] ${bridges.size} voice transitions via ${voice.description || provider}`);
         }
       } catch (err) {
+        replan(cutId, 'voice', null); // a failed voice stage says nothing about how long one takes
+        const p = progress.get(cutId);
+        if (p?.stage === 'voice') p.stage = null;
         console.error(`[cut ${cutId}] Transitions skipped:`, err.message);
         warning = `Spoken transitions were skipped (${err.message}). Audio joins are still smoothed.`;
         bridges.clear();
@@ -453,10 +518,13 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
     });
     const duration = await probeDuration(outFile).catch(() => t);
 
+    finishStage(progress.get(cutId));
+    progress.delete(cutId);
     db.prepare(`UPDATE cuts SET status = 'completed', stage = 'done', clips = ?, overview = ?, duration = ?, file_path = ?, warning = ?, error = NULL WHERE id = ?`)
       .run(JSON.stringify(timeline), overview, duration, outFile, warning, cutId);
     console.log(`[cut ${cutId}] Done: ${clips.length} clips, ${bridges.size} transitions, ${formatTime(duration)}`);
   } catch (err) {
+    progress.delete(cutId);
     console.error(`[cut ${cutId}] Failed:`, err.message);
     db.prepare(`UPDATE cuts SET status = 'failed', error = ? WHERE id = ?`).run(err.message || 'Cut failed', cutId);
   } finally {

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
+import JobProgress from './JobProgress.jsx';
 
 const PRESETS = [5, 10, 15, 20, 30, 45, 60];
 const PREFS_KEY = 'podcut-cut-prefs';
@@ -9,7 +10,7 @@ const STAGE_LABEL = {
   planning: 'Gemini is picking the best parts…',
   downloading: 'Fetching the episode audio…',
   transitions: 'Writing transitions between clips…',
-  voice: 'Recording transitions in the host’s voice…',
+  voice: 'Recording transitions in the main speaker’s voice…',
   rendering: 'Editing the new audio file…',
 };
 
@@ -107,7 +108,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
       } catch {
         poll(cutId);
       }
-    }, 3000);
+    }, 2000);
   };
 
   // If the remembered length doesn't fit this episode, fall back to the longest preset that does.
@@ -266,6 +267,10 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           )}
         </button>
       </div>
+
+      {busy && job?.status === 'processing' && job.stage !== 'transcribing' && (
+        <JobProgress progress={job.progress} label="Cut progress" />
+      )}
 
       {error && <div className="summary-error"><p>{error}</p></div>}
 

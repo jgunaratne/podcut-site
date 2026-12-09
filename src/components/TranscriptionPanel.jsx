@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { usePlayer } from '../App.jsx';
+import JobProgress from './JobProgress.jsx';
 
 function TranscriptionPanel({ transcription, loading, onClose, episode, podcast, onRefreshTranscription }) {
   const [view, setView] = useState('segments');
@@ -10,8 +11,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
 
   // While a job runs, show what the server is doing, how long it has taken and how long is left.
   const [stage, setStage] = useState(null);
-  const [prog, setProg] = useState(null); // server progress + the moment we received it
-  const [, setTick] = useState(0);
+  const [prog, setProg] = useState(null);
   useEffect(() => {
     if (!loading || !episode?.id) { setStage(null); setProg(null); return undefined; }
     let alive = true;
@@ -21,35 +21,16 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
         if (!res.ok || !alive) return;
         const data = await res.json();
         setStage(data.stage || null);
-        if (data.progress) {
-          setProg((prev) => ({
-            ...data.progress,
-            at: Date.now(),
-            // Never let the bar move backwards when the estimate is revised.
-            fraction: data.progress.fraction == null ? prev?.fraction ?? null
-              : Math.max(prev?.fraction ?? 0, data.progress.fraction),
-          }));
-        }
+        if (data.progress) setProg(data.progress);
       } catch { /* keep the last values */ }
     };
     poll();
     const pollTimer = setInterval(poll, 3000);
-    const tickTimer = setInterval(() => setTick((t) => t + 1), 1000); // smooth clock between polls
-    return () => { alive = false; clearInterval(pollTimer); clearInterval(tickTimer); };
+    return () => { alive = false; clearInterval(pollTimer); };
   }, [loading, episode?.id]);
 
-  // Interpolate between polls so the clock and countdown move every second.
-  const sinceFetch = prog ? (Date.now() - prog.at) / 1000 : 0;
-  const elapsed = prog ? prog.elapsedSec + sinceFetch : null;
-  const left = prog?.etaSec != null ? Math.max(0, prog.etaSec - sinceFetch) : null;
-  let fraction = prog?.fraction ?? null;
-  if (fraction != null && left != null && elapsed != null) {
-    fraction = Math.max(fraction, Math.min(0.99, elapsed / (elapsed + left)));
-  }
-  const clock = (sec) => {
-    const t = Math.max(0, Math.round(sec));
-    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-  };
+  // Summaries are one request: estimate up front from past runs and count down locally.
+  const [summaryJob, setSummaryJob] = useState(null); // { startedAt, etaSec }
 
   const handleSeek = (time) => {
     seekTo(time, episode, podcast);
@@ -59,6 +40,12 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
     if ((!force && summary) || summarizing || !transcription?.text) return;
     setSummarizing(true);
     setSummaryError(null);
+    const startedAt = Date.now();
+    setSummaryJob({ startedAt, etaSec: null });
+    fetch(`/api/summarize/estimate?chars=${transcription.text.length}`)
+      .then((r) => r.json())
+      .then((d) => setSummaryJob((j) => (j?.startedAt === startedAt ? { ...j, etaSec: d.etaSec } : j)))
+      .catch(() => { });
     try {
       const episodeId = episode?.id || 'unknown';
       const res = await fetch('/api/summarize', {
@@ -174,24 +161,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
         </div>
         <div className="transcription-content" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
           <p>{stage || 'Starting transcription…'}</p>
-          <div
-            className={`transcribe-progress ${fraction == null ? 'indeterminate' : ''}`}
-            role="progressbar"
-            aria-label="Transcription progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={fraction == null ? undefined : Math.round(fraction * 100)}
-          >
-            <div className="transcribe-progress-fill" style={fraction == null ? undefined : { width: `${(fraction * 100).toFixed(1)}%` }} />
-          </div>
-          <div className="transcribe-progress-times">
-            <span>{elapsed != null ? `${clock(elapsed)} elapsed` : '\u00a0'}</span>
-            <span>
-              {left != null
-                ? (left < 1 ? 'Finishing up…' : `about ${clock(left)} left`)
-                : elapsed != null ? 'Estimating time left…' : ''}
-            </span>
-          </div>
+          <JobProgress progress={prog} label="Transcription progress" />
           <p style={{ marginTop: '12px', fontSize: '12px' }}>
             Uses the GPU server when it is available, otherwise Gemini transcribes the audio directly.
           </p>
@@ -269,8 +239,8 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           <div className="summary-content">
             {summarizing && (
               <div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-                <span className="spinner" style={{ marginBottom: 16, display: 'inline-block' }} />
                 <p>Generating summary with Gemini…</p>
+                <JobProgress label="Summary progress" startedAt={summaryJob?.startedAt} etaSec={summaryJob?.etaSec} />
               </div>
             )}
             {summaryError && (
