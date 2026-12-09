@@ -52,4 +52,27 @@ try {
   db.exec("ALTER TABLE transcriptions ADD COLUMN error TEXT");
 }
 
+// Smart cuts: Gemini-edited, shorter versions of an episode
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cuts (
+    id TEXT PRIMARY KEY,
+    episode_id TEXT NOT NULL,
+    episode_title TEXT,
+    target_minutes REAL NOT NULL,
+    preferences TEXT,
+    status TEXT NOT NULL DEFAULT 'processing',
+    stage TEXT,
+    error TEXT,
+    overview TEXT,
+    clips TEXT,
+    duration REAL,
+    file_path TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_cuts_episode ON cuts(episode_id);
+`);
+
+// Cut jobs run in-process, so any still "processing" at startup were interrupted.
+db.prepare(`UPDATE cuts SET status = 'failed', error = 'Interrupted by server restart' WHERE status = 'processing'`).run();
+
 export default db;

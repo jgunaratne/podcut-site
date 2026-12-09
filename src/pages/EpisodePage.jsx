@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
 import TranscriptionPanel from '../components/TranscriptionPanel.jsx';
+import CutPanel, { parseDuration } from '../components/CutPanel.jsx';
 
 function EpisodePage() {
   const { podcastId, episodeId } = useParams();
@@ -60,8 +61,8 @@ function EpisodePage() {
   };
 
   const handleTranscribe = async () => {
-    if (!episode) return;
-    if (transcription && transcription.status === 'completed') return;
+    if (!episode) return null;
+    if (transcription && transcription.status === 'completed') return transcription;
     setTranscribing(true);
     setTranscription(null);
     try {
@@ -72,15 +73,17 @@ function EpisodePage() {
         if (data.status === 'completed') {
           setTranscription(data);
           setTranscribing(false);
-          return;
+          return data;
         }
       }
 
       // Use global transcription tracker
       const data = await startTranscription(episode, podcast);
       if (data) setTranscription(data);
+      return data;
     } catch (err) {
       console.error('Transcription error:', err);
+      return null;
     } finally {
       setTranscribing(false);
     }
@@ -240,6 +243,25 @@ function EpisodePage() {
                 {showFullDesc ? 'Show less' : 'Show more'}
               </button>
             )}
+          </div>
+        )}
+
+        {/* Smart cut */}
+        {episode.audioUrl && (
+          <div className="episode-detail-section">
+            <h3 className="episode-detail-section-title">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="M7 6.5L17 15M7 13.5L17 5" />
+              </svg>
+              Smart Cut
+            </h3>
+            <CutPanel
+              episode={episode}
+              podcast={podcast}
+              transcription={transcription}
+              episodeDuration={transcription?.duration || parseDuration(episode.duration)}
+              ensureTranscription={handleTranscribe}
+            />
           </div>
         )}
 

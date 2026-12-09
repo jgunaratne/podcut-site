@@ -17,6 +17,7 @@ dist-ssr
 server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
+server/data/cuts/
 
 # Editor directories and files
 .vscode/*
