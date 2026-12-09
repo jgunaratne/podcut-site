@@ -74,25 +74,38 @@ export function fitRanges(segments, picks, targetSec) {
   const ranges = normalizeRanges(segments, picks);
   if (!ranges.length) throw new Error('Gemini did not return any usable sections');
 
+  // Priority 1 = each beat's essential passage, so all of those go in before any extras.
+  // A range that doesn't fit is trimmed (essential) or skipped (extra) — never the end of the
+  // selection — so beats later in the episode still make it in and the arc stays whole.
+  // If the essentials alone overshoot, shorten each of them proportionally (from its end, on
+  // segment boundaries) rather than letting the early beats crowd out the later ones.
+  const essentials = ranges.filter((r) => r.priority <= 1);
+  const essentialTotal = totalOf(segments, essentials);
+  if (essentials.length > 1 && essentialTotal > targetSec) {
+    const scale = (targetSec - (essentials.length - 1) * CLIP_GAP_SEC) / (essentialTotal - (essentials.length - 1) * CLIP_GAP_SEC);
+    for (const r of essentials) {
+      const want = Math.max(MIN_PARTIAL_CLIP_SEC, rangeDuration(segments, r) * scale);
+      while (r.end > r.start && segments[r.end].end - segments[r.start].start > want) r.end--;
+    }
+  }
+
   const byPriority = [...ranges].sort((a, b) => a.priority - b.priority || a.start - b.start);
   const chosen = [];
   for (const r of byPriority) {
     const gap = chosen.length ? CLIP_GAP_SEC : 0;
     const remaining = targetSec - totalOf(segments, chosen) - gap;
-    if (remaining <= 0) break;
+    if (remaining < MIN_PARTIAL_CLIP_SEC) break;
     const dur = rangeDuration(segments, r);
     if (dur <= remaining) {
       chosen.push({ ...r });
       continue;
     }
-    // Trim this range from the end so it fits, keeping whole segments.
+    if (r.priority > 1) continue; // an optional extra that doesn't fit: try smaller ones
+    // Trim an essential range from the end so it fits, keeping whole segments.
     let end = r.end;
     while (end > r.start && segments[end].end - segments[r.start].start > remaining) end--;
-    if (segments[end].end - segments[r.start].start >= Math.min(MIN_PARTIAL_CLIP_SEC, remaining) &&
-        segments[end].end - segments[r.start].start <= remaining) {
-      chosen.push({ ...r, end });
-    }
-    break;
+    const kept = segments[end].end - segments[r.start].start;
+    if (kept >= Math.min(MIN_PARTIAL_CLIP_SEC, remaining) && kept <= remaining) chosen.push({ ...r, end });
   }
   if (!chosen.length) {
     // Even the top pick is too long: take as much of it as fits.

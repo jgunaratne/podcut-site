@@ -8,7 +8,7 @@ import db from '../db.js';
 import { buildIndexedTranscript, fitRanges, clipsDuration, extendClips, formatTime } from '../lib/cutPlanner.js';
 import { downloadAudio, renderCut, probeDuration, extractSample, SMOOTH_GAP_SEC } from '../lib/audio.js';
 import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
-import { voiceProvider, openVoice, localVoiceStatus } from '../lib/voice.js';
+import { openVoice, resolveVoice } from '../lib/voice.js';
 import os from 'os';
 
 export const cutRouter = Router();
@@ -23,33 +23,52 @@ const CUT_LOCATION = process.env.VERTEX_CUT_LOCATION || process.env.VERTEX_LOCAT
 const PLAN_SCHEMA = {
   type: 'OBJECT',
   properties: {
+    arc: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          beat: { type: 'STRING' },
+          idea: { type: 'STRING' },
+          importance: { type: 'INTEGER' },
+        },
+        required: ['beat', 'idea', 'importance'],
+      },
+    },
     overview: { type: 'STRING' },
     sections: {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
         properties: {
+          arcIndex: { type: 'INTEGER' },
           startSegment: { type: 'INTEGER' },
           endSegment: { type: 'INTEGER' },
           priority: { type: 'INTEGER' },
           title: { type: 'STRING' },
           reason: { type: 'STRING' },
         },
-        required: ['startSegment', 'endSegment', 'priority', 'title'],
+        required: ['arcIndex', 'startSegment', 'endSegment', 'priority', 'title'],
       },
     },
   },
-  required: ['sections'],
+  required: ['arc', 'sections'],
+  // Outline the arc before choosing passages, so the choices follow it.
+  propertyOrdering: ['arc', 'overview', 'sections'],
 };
 
 const TRANSITION_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    speakerName: { type: 'STRING' },
-    voiceSample: {
-      type: 'OBJECT',
-      properties: { startSegment: { type: 'INTEGER' }, endSegment: { type: 'INTEGER' } },
-      required: ['startSegment', 'endSegment'],
+    mainSpeaker: { type: 'STRING' },
+    otherNamesForMainSpeaker: { type: 'ARRAY', items: { type: 'STRING' } },
+    voiceSamples: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { startSegment: { type: 'INTEGER' }, endSegment: { type: 'INTEGER' } },
+        required: ['startSegment', 'endSegment'],
+      },
     },
     transitions: {
       type: 'ARRAY',
@@ -60,15 +79,16 @@ const TRANSITION_SCHEMA = {
       },
     },
   },
-  required: ['voiceSample', 'transitions'],
+  required: ['mainSpeaker', 'voiceSamples', 'transitions'],
+  propertyOrdering: ['mainSpeaker', 'otherNamesForMainSpeaker', 'voiceSamples', 'transitions'],
 };
 
 const MIN_MINUTES = 1;
 const MAX_MINUTES = 600;
 
-const cutKey = (episodeId, minutes, preferences, smooth) =>
+const cutKey = (episodeId, minutes, preferences, smooth, engine) =>
   crypto.createHash('sha256')
-    .update(`${episodeId}|${minutes}|${(preferences || '').trim().toLowerCase()}${smooth ? '|smooth' : ''}`)
+    .update(`${episodeId}|${minutes}|${(preferences || '').trim().toLowerCase()}${smooth ? `|smooth${engine ? `|${engine}` : ''}` : ''}`)
     .digest('hex').slice(0, 16);
 
 const setStage = (id, stage) => db.prepare('UPDATE cuts SET stage = ? WHERE id = ?').run(stage, id);
@@ -100,23 +120,34 @@ function serialize(row) {
 async function planCut({ segments, targetSec, preferences, episodeTitle, reserve = false }) {
   const sourceSec = segments[segments.length - 1].end;
   const transcript = buildIndexedTranscript(segments);
-  const prompt = `You are an expert podcast editor. Cut this episode down to about ${formatTime(targetSec)} (${Math.round(targetSec / 60)} minutes) of audio, from an original length of ${formatTime(sourceSec)}.
+  const prompt = `You are an expert podcast editor making a condensed version of this episode: about ${formatTime(targetSec)} (${Math.round(targetSec / 60)} minutes) of audio, from an original length of ${formatTime(sourceSec)}.
+
+The condensed version must follow the SAME ARC as the full episode, in the same order, and leave the listener with the same ideas — as if they had heard the whole thing, only shorter. It is not a highlight reel.
 
 EPISODE: ${episodeTitle || 'Untitled'}
 
 LISTENER PREFERENCES:
-${preferences?.trim() || 'No specific preferences — keep the most insightful, substantive and entertaining material.'}
+${preferences?.trim() || 'None — represent the episode faithfully.'}
+(Preferences change emphasis — give those parts more time — but the arc stays intact from start to finish.)
 
-HOW TO EDIT:
-- Choose the sections most relevant to the listener's preferences; otherwise the core ideas of the episode.
-- Each section is a contiguous run of transcript lines, given as startSegment and endSegment (inclusive line numbers in square brackets at the start of each line).
-- Sections must make sense on their own: start at the beginning of a thought or question and end when it is finished. Never start mid-sentence.
-- Skip ads, sponsor reads, housekeeping, intros/outros, rambling and repetition.
-- If it helps a newcomer, keep a short bit that introduces the guest or topic.
-- Rank every section with priority (1 = must keep, higher = more expendable). Lower-priority sections may be dropped to hit the time.
-- Aim for the selected sections to total slightly MORE than the target (about 110%) so the editor has room to trim.
-- title: a 2–6 word chapter title. reason: one short sentence on why it matters to this listener.
-- overview: one or two sentences describing what the cut covers.
+STEP 1 — arc. Outline the episode as an ordered list of beats from beginning to end: the setup (who, what problem or question),
+each main idea, turning point or argument as it develops, and the resolution / conclusions / takeaways. Typically 5–12 beats.
+For each: beat (2–6 words), idea (one sentence stating the point the listener should come away with), importance (1 = central to the
+episode, 2 = supporting, 3 = minor). Leave out ads, sponsor reads and housekeeping.
+
+STEP 2 — sections. For every beat, choose the passage(s) that convey its idea most clearly and concisely in the speakers' own words.
+- Every beat with importance 1 or 2 must get at least one section; mark the single best section for each beat priority 1.
+  Extra sections that add depth get priority 2 (supporting) or 3 (nice to have).
+- Budget time by importance: central beats get more, minor beats a brief moment or nothing.
+- The priority-1 sections together should take about 75–85% of the target; all sections together about 105% of it.
+- Prefer a tight passage where an idea is stated and explained over a long meandering one. Cut repetition, tangents and filler
+  between the essential parts — a beat can use two short sections instead of one long one.
+- Keep the conclusion: the final beat's resolution or takeaway must be in the cut.
+- Each section is a contiguous run of transcript lines (startSegment/endSegment are the inclusive line numbers in square brackets).
+  It must start at the beginning of a thought or question and end when it is finished — never mid-sentence.
+- arcIndex: the index (0-based) of the beat in your arc that the section belongs to.
+- title: a 2–6 word chapter title. reason: one short sentence saying which idea it carries.
+- overview: one or two sentences summarising the episode's arc as the condensed version tells it.
 
 TRANSCRIPT (each line is "[line] [start–end] text"):
 ${transcript}`;
@@ -133,9 +164,18 @@ ${transcript}`;
 const textOf = (segments, from, to) =>
   segments.slice(Math.max(0, from), Math.max(0, to) + 1).map((s) => String(s.text || '').trim()).join(' ');
 
+const FIRST_PERSON = new Set(['i', "i'm", "i've", "i'd", "i'll", 'me', 'my', 'mine', 'myself',
+  'we', "we're", "we've", "we'd", "we'll", 'us', 'our', 'ours', 'ourselves', "let's"]);
+
+/** True if a line talks as "I"/"we". (Capitalised "US" is left alone: that's the country.) */
+function speaksAsSelf(line) {
+  return line.replace(/[\u2018\u2019]/g, "'").split(/[^A-Za-z']+/).some((w) => w !== 'US' && FIRST_PERSON.has(w.toLowerCase()));
+}
+
 /**
- * Second pass for smooth cuts: Gemini decides which joins need a spoken bridge, writes it in
- * the host's voice, and points at a clean stretch of the host talking alone to clone from.
+ * Second pass for smooth cuts: Gemini decides which joins need a spoken bridge and writes it as a
+ * neutral, third-person narrator line, and points at a clean stretch of the host talking alone
+ * for the voice to be based on.
  */
 async function planTransitions({ segments, clips, episodeTitle }) {
   const joins = clips.slice(1).map((clip, k) => {
@@ -152,22 +192,31 @@ The edit keeps ${clips.length} clips from the original; the joins between them a
 
 EPISODE: ${episodeTitle || 'Untitled'}
 
-TASK 1 — transitions. For each join decide whether a listener would be confused or jolted by the jump.
-If so, write ONE short line (6–20 words) for the host to say before the next clip, in the host's own
-first-person conversational style (e.g. "Later on, we got into why the chip shortage hit autos first.").
+TASK 1 — main speaker. Identify the person who speaks the most in the episode (usually the host).
+Return their name as mainSpeaker ("" if never stated) and any other ways they are referred to
+(first name, nickname, "the host") in otherNamesForMainSpeaker.
+
+TASK 2 — voice samples. The transition lines will be read in the MAIN SPEAKER's cloned voice. Give up to
+three candidate runs of transcript lines, best first, each 12–40 seconds long, where ONLY the main speaker
+is talking — clearly, in a normal speaking voice, with no music, ads, laughter, other voices or cross-talk.
+Prefer runs from the body of the episode over the cold open. Return startSegment and endSegment
+(inclusive line numbers) for each.
+
+TASK 3 — transitions. For each join decide whether a listener would be confused or jolted by the jump.
+If so, write ONE short line (6–20 words) to play before the next clip. Because it is heard in the main
+speaker's own voice, it must never mention the main speaker at all — not by name, not as "the host",
+not as he/she — and never use first-person words (I, me, my, we, us, our, let's). Talk about the topic,
+or about the other people by name, e.g. "Next: why separate accounts left Sabrina afraid to spend." or
+"Two months later, an update from Chris and Sabrina."
 Rules, all mandatory:
-- Only signpost what comes next or bridge from what came before. Do NOT add facts, numbers, opinions,
-  claims, quotes, jokes or anything not supported by the transcript.
-- Never put words in a guest's mouth; the line is said by the host.
+- Signpost the topic of the next clip; don't summarise it. Do NOT add facts, opinions, claims, quotes or
+  jokes. No numbers, amounts, dates or time spans ("two months later", "$2,000") unless the next clip
+  itself says them word for word.
+- Never put words in anyone's mouth or paraphrase them as if quoting.
 - No mention of editing, cutting, AI or "this version".
 - If the join already flows naturally, return an empty string for it. Most joins should stay empty;
   only bridge real topic jumps.
 Return one entry per join, with "before" set to the clip number after the join.
-
-TASK 2 — voice sample. Pick a contiguous run of transcript lines, 12–40 seconds long, where ONLY the
-host is speaking, clearly, with no music, ads, laughter or cross-talk. Prefer a run that is not the
-cold open. Return its startSegment and endSegment (inclusive line numbers). Also return the host's
-name as speakerName if it is stated.
 
 JOINS:
 ${joins}
@@ -180,27 +229,141 @@ ${buildIndexedTranscript(segments)}`;
     input: prompt, schema: TRANSITION_SCHEMA, config: { temperature: 0.4 },
   });
 
-  // Clamp the voice sample to 8–45 s of real segments.
+  // Clamp each candidate voice sample to 8–45 s of real segments.
   const last = segments.length - 1;
-  let a = Math.max(0, Math.min(last, Number(plan.voiceSample?.startSegment) || 0));
-  let b = Math.max(a, Math.min(last, Number(plan.voiceSample?.endSegment) || a));
-  while (b > a && segments[b].end - segments[a].start > 45) b--;
-  while (b < last && segments[b].end - segments[a].start < 8) b++;
+  const samples = (plan.voiceSamples || []).slice(0, 3).map((v) => {
+    let a = Math.max(0, Math.min(last, Number(v?.startSegment) || 0));
+    let b = Math.max(a, Math.min(last, Number(v?.endSegment) || a));
+    while (b > a && segments[b].end - segments[a].start > 45) b--;
+    while (b < last && segments[b].end - segments[a].start < 8) b++;
+    return { start: segments[a].start, end: segments[b].end, text: textOf(segments, a, b) };
+  });
+  if (!samples.length) throw new Error('Gemini did not pick a voice sample');
+
+  // Lines play in the main speaker's voice, so they must not mention that person or say "I"/"we".
+  const mainNames = [plan.mainSpeaker, ...(plan.otherNamesForMainSpeaker || [])]
+    .flatMap((n) => String(n || '').split(/\s+/))
+    .map((w) => w.replace(/[^\p{L}'-]/gu, '').toLowerCase())
+    .filter((w) => w.length > 2 && !NOT_NAMES.has(w));
+  const mentionsMain = (line) => {
+    const words = line.toLowerCase().replace(/[\u2018\u2019]/g, "'").split(/[^\p{L}'-]+/u).map((w) => w.replace(/'s$/, ''));
+    return words.some((w) => mainNames.includes(w)) || /\bthe (host|hosts|presenter|interviewer)\b/i.test(line);
+  };
 
   const lines = new Map();
   for (const t of plan.transitions || []) {
     const i = Number(t.before);
     const line = String(t.text || '').trim();
-    if (i >= 1 && i < clips.length && line && line.split(/\s+/).length <= 30) lines.set(i, line);
+    if (!(i >= 1 && i < clips.length && line && line.split(/\s+/).length <= 30)) continue;
+    if (speaksAsSelf(line) || mentionsMain(line)) {
+      console.warn(`Dropping transition that refers to the speaker: "${line}"`);
+      continue;
+    }
+    lines.set(i, line);
   }
-  return {
-    lines,
-    speakerName: plan.speakerName || '',
-    sample: { start: segments[a].start, end: segments[b].end, text: textOf(segments, a, b) },
-  };
+  await dropUnsupported(lines, segments, clips);
+  return { lines, mainSpeaker: plan.mainSpeaker || '', samples };
 }
 
-async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth }) {
+const FACT_CHECK_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    results: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { before: { type: 'INTEGER' }, supported: { type: 'BOOLEAN' }, problem: { type: 'STRING' } },
+        required: ['before', 'supported'],
+      },
+    },
+  },
+  required: ['results'],
+};
+
+/**
+ * A bridge is heard in a real person's voice, so it must not state anything untrue. Check every
+ * line against the transcript around its join and drop any with an unsupported claim.
+ */
+async function dropUnsupported(lines, segments, clips) {
+  if (!lines.size) return;
+  const items = [...lines].map(([i, line]) => {
+    const prev = clips[i - 1];
+    const next = clips[i];
+    return `LINE before clip ${i}: "${line}"
+  End of previous clip: "${textOf(segments, prev.endSegment - 4, prev.endSegment).slice(-600)}"
+  Skipped between them: "${textOf(segments, prev.endSegment + 1, next.startSegment - 1).slice(0, 3000)}"
+  Next clip: "${textOf(segments, next.startSegment, Math.min(next.endSegment, next.startSegment + 30)).slice(0, 3000)}"`;
+  }).join('\n\n');
+  try {
+    const { results = [] } = await generateJSON({
+      model: CUT_MODEL, location: CUT_LOCATION, label: 'transition fact check',
+      schema: FACT_CHECK_SCHEMA,
+      config: { temperature: 0 },
+      input: `Each LINE below is a short spoken link between two clips of a podcast. For each, decide whether
+everything it states — names, events, numbers, amounts, dates, time spans, who did or said what — is
+directly supported by the transcript excerpts given with it. A line that only names the upcoming topic is
+supported. Anything not clearly supported, or contradicted, makes it unsupported; say what in "problem".
+
+${items}`,
+    });
+    for (const r of results) {
+      if (r.supported === false && lines.has(r.before)) {
+        console.warn(`Dropping unsupported transition before clip ${r.before}: "${lines.get(r.before)}" (${r.problem || 'unsupported'})`);
+        lines.delete(r.before);
+      }
+    }
+  } catch (err) {
+    // If the check itself fails, don't risk unverified claims in a real voice.
+    console.warn(`Transition fact check failed (${err.message}); dropping spoken transitions`);
+    lines.clear();
+  }
+}
+
+// Words that can appear in "otherNamesForMainSpeaker" ("the host", "Dr. …") but aren't names.
+const NOT_NAMES = new Set(['the', 'host', 'hosts', 'co-host', 'cohost', 'presenter', 'interviewer', 'narrator',
+  'and', 'mr', 'mrs', 'ms', 'dr', 'show', 'podcast', 'his', 'her', 'their']);
+
+const SAMPLE_CHECK_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    speakers: { type: 'INTEGER' },
+    music: { type: 'BOOLEAN' },
+    clean: { type: 'BOOLEAN' },
+  },
+  required: ['speakers', 'music', 'clean'],
+};
+
+/**
+ * Cut the first candidate that is really one person talking, with no music or other voices —
+ * the voice clone copies whatever is in the sample. Falls back to the first candidate.
+ */
+async function pickVoiceSample(episodeFile, samples, workDir) {
+  let first = null;
+  for (const [k, sample] of samples.entries()) {
+    const file = await extractSample(episodeFile, sample.start, sample.end, path.join(workDir, `voice-sample-${k}.wav`));
+    if (!first) first = { ...sample, file };
+    try {
+      const check = await generateJSON({
+        model: MODELS.check,
+        label: 'voice sample check',
+        schema: SAMPLE_CHECK_SCHEMA,
+        config: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+        input: [
+          { inlineData: { mimeType: 'audio/wav', data: fs.readFileSync(file).toString('base64') } },
+          { text: 'How many different people speak in this clip? Is there music? clean = exactly one person speaks throughout, clearly, with no music, laughter or other voices.' },
+        ],
+      });
+      if (check.clean && check.speakers === 1 && !check.music) return { ...sample, file };
+      console.warn(`Voice sample ${k + 1} rejected (${check.speakers} speaker(s)${check.music ? ', music' : ''})`);
+    } catch (err) {
+      console.warn(`Voice sample check failed: ${err.message}`);
+      return first;
+    }
+  }
+  return first;
+}
+
+async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth, engine }) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `podcut-${cutId}-`));
   let warning = null;
   try {
@@ -223,9 +386,11 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
         const t = await planTransitions({ segments, clips, episodeTitle });
         if (t.lines.size) {
           setStage(cutId, 'voice');
-          const provider = voiceProvider();
-          const sampleFile = await extractSample(episodeFile, t.sample.start, t.sample.end, path.join(workDir, 'voice-sample.wav'));
-          const voice = await openVoice({ provider, sampleFile, sampleText: t.sample.text, label: cutId });
+          const { provider, detail: voiceDetail } = await resolveVoice(engine);
+          if (!provider) throw new Error(voiceDetail || 'No transition voice is available');
+          const sample = await pickVoiceSample(episodeFile, t.samples, workDir);
+          console.log(`[cut ${cutId}] Voice: ${t.mainSpeaker || 'main speaker'}, sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
+          const voice = await openVoice({ provider, sampleFile: sample.file, sampleText: sample.text, label: cutId });
           try {
             let skipped = 0;
             for (const [i, line] of t.lines) {
@@ -299,32 +464,20 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
   }
 }
 
-// What the cut UI can offer on this server.
+// What the cut UI can offer on this server, for the chosen engine (?engine=gpu|gemini).
 cutRouter.get('/cut/options', async (req, res) => {
-  const provider = voiceProvider();
-  let available = !!provider;
-  let detail = null;
-  if (provider === 'local') {
-    const st = await localVoiceStatus();
-    available = !!st.ready;
-    detail = st.ready ? `${st.active} on your voice server`
-      : !st.reachable ? 'The voice server is unreachable'
-      : st.active ? `Local model ${st.active} is still loading`
-      : 'No local voice model is active';
-  } else if (provider === 'elevenlabs') {
-    detail = 'ElevenLabs';
-  } else if (provider === 'gemini') {
-    detail = 'Gemini (a similar-sounding designed voice, not a clone)';
-  }
-  res.json({ smoothTransitions: { available, provider, detail } });
+  const choice = ['gpu', 'gemini'].includes(req.query.engine) ? req.query.engine : undefined;
+  const v = await resolveVoice(choice);
+  res.json({ smoothTransitions: { available: !!v.provider, provider: v.provider, fellBack: v.fellBack, detail: v.detail } });
 });
 
 // Create (or reuse) a cut of an episode at the requested length.
-cutRouter.post('/cut', (req, res) => {
+cutRouter.post('/cut', async (req, res) => {
   const { episodeId, audioUrl, episodeTitle, preferences = '', force = false } = req.body || {};
   const smooth = !!req.body?.smooth;
-  if (smooth && !voiceProvider()) {
-    return res.status(400).json({ error: 'Smooth transitions need a voice provider: set GEMINI_API_KEY, VOICE_CLONE_SERVER or ELEVENLABS_API_KEY', code: 'no_voice' });
+  const engine = ['gpu', 'gemini'].includes(req.body?.engine) ? req.body.engine : undefined;
+  if (smooth && !(await resolveVoice(engine)).provider) {
+    return res.status(400).json({ error: 'Smooth transitions need a voice: set up the GPU computer, GEMINI_API_KEY or ELEVENLABS_API_KEY', code: 'no_voice' });
   }
   const minutes = Number(req.body?.targetMinutes);
   if (!episodeId || !audioUrl) return res.status(400).json({ error: 'episodeId and audioUrl required' });
@@ -349,7 +502,7 @@ cutRouter.post('/cut', (req, res) => {
     });
   }
 
-  const cutId = cutKey(episodeId, targetMinutes, preferences, smooth);
+  const cutId = cutKey(episodeId, targetMinutes, preferences, smooth, engine);
   const existing = db.prepare('SELECT * FROM cuts WHERE id = ?').get(cutId);
   if (existing && !force) {
     if (existing.status === 'completed' && existing.file_path && fs.existsSync(existing.file_path)) {
@@ -366,7 +519,7 @@ cutRouter.post('/cut', (req, res) => {
               VALUES (?, ?, ?, ?, ?, ?, 'processing', 'queued')`)
     .run(cutId, episodeId, episodeTitle || null, targetMinutes, preferences.trim(), smooth ? 1 : 0);
 
-  processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth });
+  processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth, engine });
   res.status(202).json(serialize(db.prepare('SELECT * FROM cuts WHERE id = ?').get(cutId)));
 });
 

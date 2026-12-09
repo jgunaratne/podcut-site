@@ -77,8 +77,14 @@ separately, so the same person can be "Speaker 1" in one part and named in anoth
 ### How smart cuts work
 
 1. The episode must be transcribed first (the UI does this automatically if needed).
-2. `POST /api/cut` sends the numbered, timestamped transcript plus your preferences to the cut model, which returns ranked sections as transcript line ranges.
-3. `server/lib/cutPlanner.js` fits those sections to the target length — highest priority first, trimming or extending on segment boundaries so clips never start mid-sentence.
+2. `POST /api/cut` sends the numbered, timestamped transcript plus your preferences to the cut model. It first
+   outlines the episode's arc as ordered beats (setup, each main idea as it develops, resolution and takeaways),
+   then picks, for every beat, the passages that make its point most concisely. The result is a condensed version
+   that follows the same arc and leaves you with the same ideas, not a highlight reel. Preferences shift emphasis
+   but don't break the arc.
+3. `server/lib/cutPlanner.js` fits those passages to the target length: every beat's essential passage goes in
+   first (shortened proportionally if they overshoot, so later beats and the ending are never crowded out), then
+   supporting passages as room allows, all on segment boundaries so clips never start mid-sentence.
 4. ffmpeg renders the clips into one MP3 with short fades between them, saved under `server/data/cuts/` and served from `/api/cuts/:id/audio`.
 
 Cuts are cached per episode, length and preference text; **Redo** asks Gemini for a fresh edit.
@@ -86,7 +92,8 @@ Cuts are cached per episode, length and preference text; **Redo** asks Gemini fo
 ### Smooth transitions (optional)
 
 Tick **Smooth transitions** on a cut and, where a jump between clips would feel abrupt, Gemini writes a
-short bridge line ("Later on, we got into…") for the host to say. A clone of the host's voice, built from a
+short bridge line for a neutral narrator ("Later, Ramit and Sabrina get into…"). The narrator is never the
+host: lines are third person, and any line that slips into "I" or "we" is dropped. A clone of the host's voice, built from a
 clean 12–40 s stretch of the episode that Gemini picks, reads it. Joins also get longer fades and loudness
 levelling. Bridges only signpost what comes next; they are shown as "AI voice transition" in the chapter
 list, and the MP3 is tagged as containing AI-generated transitions. If the voice can't be generated, the
@@ -94,8 +101,10 @@ cut still completes without spoken bridges.
 
 Voices come from either:
 
-- **Your own machine** — run `voice-server/start.sh` on a GPU box, set `VOICE_CLONE_SERVER`, then open
-  **Voices** in the app to install and switch models. Each model lives in its own virtualenv. You can also
+- **Your own machine** — set `VOICE_CLONE_SERVER=http://<gpu-computer>:8002` and `VOICE_SERVER_TOKEN` in
+  `.env`, then run `voice-server/deploy.sh user@<gpu-computer>` from the PodCut machine: it copies the server
+  over, installs Chatterbox, and runs it as a systemd user service. Or run `voice-server/start.sh` there by
+  hand. Then open **Voices** in the app to install and switch models. Each model lives in its own virtualenv. You can also
   install from the shell with `voice-server/install.sh` (interactive menu).
 
   | Model | License | Notes |
@@ -117,7 +126,17 @@ Voices come from either:
   The designed voice is deleted after each cut. On Vertex, or if voice design
   fails, it uses the closest stock Gemini voice instead.
 
-`TRANSITION_VOICE=auto` (default) uses the local server when configured, then ElevenLabs, then Gemini.
+**GPU computer ⇄ Gemini.** The switch in the navigation bar (and on the Voices page) picks where work runs.
+*GPU computer* clones the podcast's main speaker for transitions (and transcribes there if `GPU_SERVER` is
+set); *Gemini* runs everything in the cloud. If the GPU computer is offline or has no model loaded, Gemini
+is used automatically and the switch shows an amber dot. The choice is remembered per browser and sent with
+each request; without one, `TRANSITION_VOICE=auto` uses the local server when configured, then ElevenLabs,
+then Gemini.
+
+Because transitions are heard in the main speaker's own voice, they never mention that person or say "I"/"we":
+they name the topic or the other people ("Next: why separate accounts left Sabrina afraid to spend."). The voice
+sample is checked by ear (Gemini) to be that one person talking with no music, and every line is fact-checked
+against the transcript around its join; anything unsupported is dropped.
 Set `VOICE_SERVER_TOKEN` on both sides if the voice server is reachable by other machines on your network.
 
 Only clone voices for your own listening, and don't share audio that puts words in a real person's voice

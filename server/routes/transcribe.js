@@ -36,21 +36,20 @@ export async function gpuAvailable() {
 }
 
 /**
- * Which engine to use. TRANSCRIBE_ENGINE = auto (default) | gpu | gemini.
- * auto: the GPU server when it is reachable, otherwise Gemini.
+ * Which engine to use. `choice` is the user's toggle ("gpu" | "gemini"), sent with the request;
+ * without one, TRANSCRIBE_ENGINE = auto (default) | gpu | gemini decides.
+ * Choosing the GPU computer when it's unreachable falls back to Gemini. Returns { engine, fellBack }.
  */
-export async function pickEngine() {
-  const pref = (process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase();
-  if (pref === 'gpu') {
+export async function pickEngine(choice) {
+  const pref = (choice || process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase();
+  if (pref === 'gemini' && geminiConfigured()) return { engine: 'gemini', fellBack: false };
+  if (pref === 'gpu' && !choice) {
+    // Pinned in .env: no silent fallback.
     if (!GPU_SERVER) throw new Error('TRANSCRIBE_ENGINE=gpu but GPU_SERVER is not set');
-    return 'gpu';
+    return { engine: 'gpu', fellBack: false };
   }
-  if (pref === 'gemini') {
-    if (!geminiConfigured()) throw new Error('TRANSCRIBE_ENGINE=gemini but GEMINI_API_KEY (or VERTEX_PROJECT) is not set');
-    return 'gemini';
-  }
-  if (await gpuAvailable()) return 'gpu';
-  if (geminiConfigured()) return 'gemini';
+  if (await gpuAvailable()) return { engine: 'gpu', fellBack: false };
+  if (geminiConfigured()) return { engine: 'gemini', fellBack: pref === 'gpu' };
   throw new Error(GPU_SERVER
     ? `The GPU server at ${GPU_SERVER} is unreachable and Gemini is not configured (set GEMINI_API_KEY)`
     : 'No transcription engine: set GEMINI_API_KEY (or GPU_SERVER) in .env');
@@ -150,25 +149,26 @@ async function transcribeOnGpu(tmpFile, audioInfo, ext, episodeId) {
   return { ...(await transcribeResponse.json()), engine: 'gpu' };
 }
 
-function transcribeOnGemini(tmpFile, episodeId) {
-  setProgress(episodeId, { phase: 'gemini', done: 0, total: null }, 'Sending audio to Gemini…');
+function transcribeOnGemini(tmpFile, episodeId, note = '') {
+  setProgress(episodeId, { phase: 'gemini', done: 0, total: null }, `${note}Sending audio to Gemini…`);
   return transcribeWithGemini(tmpFile, {
     log: (msg) => console.log(`[${episodeId}] ${msg}`),
     onProgress: ({ done, total, totalKnown, audioSec, concurrency, avgChunkSec }) => {
       const prev = progress.get(episodeId);
       setProgress(episodeId, { done, total, audioSec: audioSec ?? prev?.audioSec, concurrency, avgChunkSec },
-        total ? `Transcribing with Gemini — ${done}/${totalKnown ? '' : '~'}${total} parts done` : undefined);
+        total ? `${note}Transcribing with Gemini — ${done}/${totalKnown ? '' : '~'}${total} parts done` : undefined);
     },
   });
 }
 
 // Background transcription processor — fire and forget
-async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle) {
+async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle, choice) {
   let tmpFile = null;
 
   try {
     setProgress(episodeId, { phase: 'download', startedAt: Date.now() }, 'Finding a transcription engine…');
-    const engine = await pickEngine();
+    const { engine, fellBack } = await pickEngine(choice);
+    if (fellBack) console.log(`[${episodeId}] GPU computer unavailable — using Gemini`);
 
     // Download audio with User-Agent and timeout
     console.log(`[${episodeId}] Downloading: ${audioUrl}`);
@@ -221,14 +221,13 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
         result = await transcribeOnGpu(tmpFile, audioInfo, ext, episodeId);
       } catch (err) {
         // In auto mode, a GPU server that dies or times out mid-job hands over to Gemini.
-        const auto = (process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase() === 'auto';
+        const auto = !!choice || (process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase() === 'auto';
         if (!auto || !geminiConfigured() || (err.httpStatus && err.httpStatus < 500)) throw err;
         console.warn(`[${episodeId}] GPU transcription failed (${err.message}) — falling back to Gemini`);
         result = await transcribeOnGemini(tmpFile, episodeId);
       }
     } else {
-      console.log(`[${episodeId}] No GPU server available — transcribing with Gemini`);
-      result = await transcribeOnGemini(tmpFile, episodeId);
+      result = await transcribeOnGemini(tmpFile, episodeId, fellBack ? 'GPU computer unavailable · ' : '');
     }
 
     // Update row to completed with results
@@ -263,7 +262,7 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
 }
 
 transcribeRouter.post('/transcribe', async (req, res) => {
-  const { audioUrl, episodeId, podcastId, episodeTitle } = req.body;
+  const { audioUrl, episodeId, podcastId, episodeTitle, engine } = req.body;
   if (!audioUrl || !episodeId) {
     return res.status(400).json({ error: 'audioUrl and episodeId required' });
   }
@@ -295,7 +294,7 @@ transcribeRouter.post('/transcribe', async (req, res) => {
   `).run(episodeId, podcastId || null, episodeTitle || null);
 
   // Fire and forget — process in background
-  processTranscription(audioUrl, episodeId, podcastId, episodeTitle);
+  processTranscription(audioUrl, episodeId, podcastId, episodeTitle, ['gpu', 'gemini'].includes(engine) ? engine : undefined);
 
   res.status(202).json({ status: 'processing', episodeId });
 });
@@ -328,7 +327,7 @@ transcribeRouter.get('/transcriptions/:episodeId', (req, res) => {
 // Which engine a new transcription would use right now (for the UI).
 transcribeRouter.get('/transcribe/engine', async (req, res) => {
   try {
-    res.json({ engine: await pickEngine() });
+    res.json(await pickEngine(req.query.engine));
   } catch (err) {
     res.json({ engine: null, error: err.message });
   }

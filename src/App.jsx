@@ -21,16 +21,50 @@ function App() {
   const [toasts, setToasts] = useState([]);
   const [pendingTranscriptions, setPendingTranscriptions] = useState({});
 
-  // Theme management
-  const [theme, setTheme] = useState(() => localStorage.getItem('podcut-theme') || 'light');
+  // Where the heavy lifting runs: the GPU computer or Gemini. Remembered per browser; the server
+  // falls back to Gemini when the GPU computer is unreachable.
+  const [engine, setEngineState] = useState(() => localStorage.getItem('podcut-engine') || 'gpu');
+  const setEngine = useCallback((value) => {
+    localStorage.setItem('podcut-engine', value);
+    setEngineState(value);
+  }, []);
+  const [processing, setProcessing] = useState(null); // /api/processing/status
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch('/api/processing/status')
+      .then((r) => r.json())
+      .then((d) => { if (alive) setProcessing(d); })
+      .catch(() => { });
+    load();
+    const timer = setInterval(load, 20000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  // What will actually run right now for the chosen engine.
+  const gpuUsable = !!processing?.gpu?.online;
+  const effectiveEngine = engine === 'gpu' && !gpuUsable ? 'gemini' : engine;
+
+  // Theme: follow the system appearance until the user picks one with the toggle.
+  const systemTheme = () => (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const [theme, setTheme] = useState(() => localStorage.getItem('podcut-theme') || systemTheme());
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('podcut-theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return undefined;
+    const onChange = () => { if (!localStorage.getItem('podcut-theme')) setTheme(systemTheme()); };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   const toggleTheme = useCallback(() => {
-    setTheme(prev => prev === 'dark' ? 'light' : 'dark');
+    setTheme(prev => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('podcut-theme', next);
+      return next;
+    });
   }, []);
 
   const playEpisode = (episode, podcast) => {
@@ -122,6 +156,7 @@ function App() {
             episodeId: episode.id,
             podcastId: podcast?.collectionId,
             episodeTitle: episode.title,
+            engine,
           }),
         });
 
@@ -171,13 +206,14 @@ function App() {
         return next;
       });
     }
-  }, [pendingTranscriptions, addToast]);
+  }, [pendingTranscriptions, addToast, engine]);
 
   return (
     <PlayerContext.Provider value={{
       currentEpisode, podcastMeta, playEpisode, seekTo, audioRef,
       addToast, startTranscription, pendingTranscriptions,
       theme, toggleTheme,
+      engine, setEngine, processing, effectiveEngine,
     }}>
       <div className="app-layout">
         <Navbar />

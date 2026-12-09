@@ -41,6 +41,40 @@ export function voiceProvider() {
   return local ? 'local' : eleven ? 'elevenlabs' : gem ? 'gemini' : null;
 }
 
+/**
+ * Pick the transition voice for a cut, honouring the user's toggle.
+ *   choice "gpu"    → the voice-clone model on the GPU computer when it's up with a model loaded,
+ *                     otherwise fall back (ElevenLabs if configured, then Gemini).
+ *   choice "gemini" → Gemini.
+ *   no choice       → TRANSITION_VOICE / auto, as before.
+ * Returns { provider, fellBack, detail }.
+ */
+export async function resolveVoice(choice) {
+  const gem = geminiConfigured();
+  const eleven = !!process.env.ELEVENLABS_API_KEY;
+  if (choice === 'gemini') {
+    return gem ? { provider: 'gemini', fellBack: false, detail: GEMINI_DETAIL } : { provider: null, fellBack: false, detail: 'Gemini is not configured' };
+  }
+  if (choice === 'gpu' || (!choice && voiceProvider() === 'local')) {
+    const st = await localVoiceStatus();
+    if (st.ready) return { provider: 'local', fellBack: false, detail: `${st.active} on the GPU computer (cloned voice)` };
+    const why = !st.configured ? 'No GPU computer is set up'
+      : !st.reachable ? 'The GPU computer is offline'
+      : st.active ? `${st.active} is still loading on the GPU computer`
+      : 'No voice model is active on the GPU computer';
+    const fallback = eleven ? 'elevenlabs' : gem ? 'gemini' : null;
+    return {
+      provider: fallback,
+      fellBack: true,
+      detail: fallback ? `${why} — using ${fallback === 'gemini' ? GEMINI_DETAIL : 'ElevenLabs'}` : why,
+    };
+  }
+  const provider = voiceProvider();
+  return { provider, fellBack: false, detail: provider === 'elevenlabs' ? 'ElevenLabs' : provider === 'gemini' ? GEMINI_DETAIL : null };
+}
+
+const GEMINI_DETAIL = 'Gemini (a similar-sounding designed voice, not a clone)';
+
 // Gemini's stock TTS voices, with Google's one-word character and (approximate) presentation.
 const STOCK_VOICES = {
   Zephyr: 'bright, female', Puck: 'upbeat, male', Charon: 'informative, male', Kore: 'firm, female',
@@ -76,13 +110,41 @@ function pcmToWav(pcm, rate = 24000) {
   return Buffer.concat([header, pcm]);
 }
 
-/** One TTS call. The request holds only the words to speak — no instructions. */
-async function synthesize(ai, text, voiceConfig) {
-  const res = await withRetry(() => ai.models.generateContent({
+/**
+ * One TTS call. The text part holds only the words to speak; the "narrator" role and the
+ * delivery style travel in speechMetadata, so nothing that isn't the line can be read out.
+ * Given a plain line, the TTS model sometimes acts it out instead ("Ramit asks how many
+ * accounts they have" → "How many accounts do you have?"); a narrator speaker role makes
+ * that much rarer. Multi-speaker needs two speakers, so both get the same voice.
+ */
+let multiSpeakerOk = true;
+async function synthesize(ai, text, voiceConfig, style) {
+  const request = (multi) => ai.models.generateContent({
     model: MODELS.tts,
-    contents: [{ role: 'user', parts: [{ text }] }],
-    config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig } },
-  }), { label: 'tts' });
+    contents: [{
+      role: 'user',
+      parts: [multi
+        ? { text, speechMetadata: { speaker: 'Narrator', style } }
+        : { text }],
+    }],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: multi
+        ? { multiSpeakerVoiceConfig: { speakerVoiceConfigs: [
+          { speaker: 'Narrator', voiceConfig }, { speaker: 'Guest', voiceConfig }] } }
+        : { voiceConfig },
+    },
+  });
+  let res;
+  try {
+    res = await withRetry(() => request(multiSpeakerOk), { label: 'tts' });
+  } catch (err) {
+    if (!multiSpeakerOk || err?.status !== 400) throw err;
+    // Older models / Vertex: fall back to a plain single-voice request.
+    console.warn(`TTS narrator mode unavailable (${err.message?.slice(0, 120)}); using plain requests`);
+    multiSpeakerOk = false;
+    res = await withRetry(() => request(false), { label: 'tts' });
+  }
   const audio = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
   if (!audio?.data) throw new Error(`${MODELS.tts} returned no audio`);
   let buf = Buffer.from(audio.data, 'base64');
@@ -116,7 +178,13 @@ async function saysExactly(wavBuf, line) {
   const extra = got.filter((w) => !expected.has(w)).length;
   const missing = [...expected].filter((w) => !got.includes(w)).length;
   const slack = Math.max(3, Math.round(expected.size * 0.25));
-  return { ok: extra <= slack && missing <= slack, heard };
+  // Acting the line out turns narration into a different, spoken question ("How many accounts do
+  // you have?"). A question mark alone isn't enough: a line like "Next: what came out of the
+  // testimony" can be read perfectly and still be transcribed with one. "narrator" means the
+  // role itself was read aloud.
+  const actedOut = heard.includes('?') && !line.includes('?') && extra >= 2;
+  const roleSpoken = got.includes('narrator') && !expected.has('narrator');
+  return { ok: extra <= slack && missing <= slack && !actedOut && !roleSpoken, heard };
 }
 
 /**
@@ -176,13 +244,14 @@ feel to read short linking lines in an edited version of the show. Describe the 
     async speak(text, outBase) {
       const outFile = `${outBase}.wav`;
       let lastHeard = '';
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        const buf = await synthesize(ai, text, voiceConfig);
+      const style = `${profile.delivery || 'relaxed, conversational'}; a narrator reading this sentence exactly as written`;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const buf = await synthesize(ai, text, voiceConfig, style);
         fs.writeFileSync(outFile, buf);
         const check = await saysExactly(buf, text);
         if (check.ok) return outFile;
         lastHeard = check.heard;
-        console.warn(`Gemini TTS said "${check.heard.slice(0, 160)}" instead of the line — regenerating (${attempt}/3)`);
+        console.warn(`Gemini TTS said "${check.heard.slice(0, 160)}" instead of the line — regenerating (${attempt}/4)`);
       }
       throw new Error(`Gemini TTS did not read the line cleanly (heard "${lastHeard.slice(0, 120)}")`);
     },

@@ -2,6 +2,7 @@ import { usePlayer } from '../App.jsx';
 import TranscriptionPanel from './TranscriptionPanel.jsx';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { formatDuration } from '../utils/format.js';
 
 function EpisodeList({ episodes, podcast, feedUrl, artworkUrl, artistName, podcastName }) {
   const { currentEpisode, playEpisode, startTranscription, pendingTranscriptions } = usePlayer();
@@ -70,8 +71,9 @@ function EpisodeList({ episodes, podcast, feedUrl, artworkUrl, artistName, podca
       <div className="episode-list-header">
         Episodes <span className="count">({episodes.length})</span>
       </div>
-      {episodes.map((episode, index) => (
-        <div key={episode.id}>
+      <div className="episode-list">
+      {episodes.map((episode) => (
+        <div key={episode.id} className="episode-row">
           <div className={`episode-item ${currentEpisode?.id === episode.id ? 'playing' : ''}`}>
             <button
               className="episode-play-btn"
@@ -94,7 +96,7 @@ function EpisodeList({ episodes, podcast, feedUrl, artworkUrl, artistName, podca
               </Link>
               <div className="episode-meta">
                 <span>{formatDate(episode.pubDate)}</span>
-                {episode.duration && <span>{episode.duration}</span>}
+                {formatDuration(episode.duration) && <span>{formatDuration(episode.duration)}</span>}
               </div>
             </div>
             <div className="episode-actions">
@@ -138,6 +140,7 @@ function EpisodeList({ episodes, podcast, feedUrl, artworkUrl, artistName, podca
           )}
         </div>
       ))}
+      </div>
     </div>
   );
 }

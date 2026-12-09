@@ -1,3 +1,4 @@
+import EngineToggle from '../components/EngineToggle.jsx';
 import { useState, useEffect, useRef, useCallback } from 'react';
 
 const STATUS_LABEL = {
@@ -75,11 +76,22 @@ function VoiceModelsPage() {
       <div className="voice-page">
         <h1 className="voice-page-title">Voice models</h1>
         <p className="voice-page-intro">
-          Smart Cut can add short spoken transitions between clips, read in a clone of the host's voice.
-          Install one or more open models on your own machine and pick the one to use, or set an
-          ElevenLabs API key on the server instead. With neither, Gemini reads the transitions in a
-          similar-sounding designed voice (not a clone).
+          Smart Cut can add short spoken transitions between clips, read in a clone of the podcast's main
+          speaker. Install an open voice-cloning model on your GPU computer and pick the one to use. When the GPU
+          computer isn't available, Gemini reads them in a similar-sounding designed voice instead.
         </p>
+
+        <div className="voice-setup engine-card">
+          <h3>Run AI work on</h3>
+          <EngineToggle />
+          <p>
+            <strong>GPU computer</strong>: transition lines are read by a voice-cloning model on your own machine, in
+            the podcast's main speaker's voice (and transcription runs there too if a GPU transcription server is set up).
+            <br />
+            <strong>Gemini</strong>: everything runs in the cloud; transitions use a Gemini voice designed to resemble
+            the main speaker. If the GPU computer is offline, Gemini is used automatically.
+          </p>
+        </div>
 
         {error && <div className="voice-error">{error}</div>}
 

@@ -42,7 +42,7 @@ export const parseDuration = (value) => {
 };
 
 function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTranscription }) {
-  const { playEpisode, seekTo, currentEpisode, addToast } = usePlayer();
+  const { playEpisode, seekTo, currentEpisode, addToast, engine, processing } = usePlayer();
   const saved = useRef(loadPrefs()).current;
   const [minutes, setMinutes] = useState(saved.minutes);
   const [customMinutes, setCustomMinutes] = useState(PRESETS.includes(saved.minutes) ? '' : String(saved.minutes));
@@ -77,12 +77,15 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
     return () => clearTimeout(pollRef.current);
   }, [refreshCuts]);
 
+  // Re-check when the engine toggle flips or the GPU computer comes and goes.
+  const gpuOnline = !!processing?.gpu?.online;
+  const gpuVoiceReady = !!processing?.gpu?.voice?.ready;
   useEffect(() => {
-    fetch('/api/cut/options')
+    fetch(`/api/cut/options?engine=${engine}`)
       .then((r) => r.json())
       .then((d) => setSmoothOption(d.smoothTransitions || { available: false }))
       .catch(() => setSmoothOption({ available: false }));
-  }, []);
+  }, [engine, gpuOnline, gpuVoiceReady]);
 
   const smoothOn = smooth && !!smoothOption?.available;
 
@@ -139,6 +142,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           targetMinutes,
           preferences,
           smooth: useSmooth,
+          engine,
           force,
         }),
       });
@@ -237,9 +241,9 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
         <span className="cut-smooth-text">
           <span className="cut-smooth-title">Smooth transitions</span>
           <span className="cut-hint">
-            Where a jump between clips would feel abrupt, Gemini writes a short bridge line and a clone of the
-            host's voice reads it. Joins are also levelled and faded so the edit sounds seamless.
-            {smoothOption?.available && smoothOption.detail && <> Voice: {smoothOption.detail} · <Link to="/voices">change</Link></>}
+            Where a jump between clips would feel abrupt, a short line signposts what comes next, read in the
+            main speaker's voice. Joins are also levelled and faded so the edit sounds seamless.
+            {smoothOption?.available && smoothOption.detail && <> Voice: {smoothOption.detail} · <Link to="/voices">voice settings</Link></>}
             {smoothOption && !smoothOption.available && (
               <> {smoothOption.detail ? `${smoothOption.detail}. ` : 'No voice model is set up. '}
                 <Link to="/voices">Set up voice models</Link></>

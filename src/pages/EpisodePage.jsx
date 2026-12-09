@@ -3,6 +3,7 @@ import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
 import TranscriptionPanel from '../components/TranscriptionPanel.jsx';
 import CutPanel, { parseDuration } from '../components/CutPanel.jsx';
+import { formatDuration } from '../utils/format.js';
 
 function EpisodePage() {
   const { podcastId, episodeId } = useParams();
@@ -178,7 +179,7 @@ function EpisodePage() {
                 <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
                   <circle cx="10" cy="10" r="8" /><path d="M10 6v4l2.5 2.5" />
                 </svg>
-                {episode.duration}
+                {formatDuration(episode.duration)}
               </div>
             )}
             <div className="episode-detail-actions">

@@ -215,7 +215,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
     <div className="transcription-panel">
       <div className="transcription-header">
         <h4>
-          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="var(--accent-secondary)" strokeWidth="1.8" strokeLinecap="round">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="var(--accent-primary)" strokeWidth="1.8" strokeLinecap="round">
             <path d="M3 5h14M3 10h10M3 15h12" />
           </svg>
           Transcription

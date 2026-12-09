@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
+import EngineToggle from './EngineToggle.jsx';
 
 function Navbar() {
   const { theme, toggleTheme } = usePlayer();
@@ -13,14 +14,15 @@ function Navbar() {
           <path d="M12 17v2.5a1.5 1.5 0 003 0V17" stroke="white" strokeOpacity="0.9" strokeWidth="1.5" strokeLinecap="round" />
           <defs>
             <linearGradient id="grad" x1="0" y1="0" x2="28" y2="28">
-              <stop stopColor="#7c5cfc" />
-              <stop offset="1" stopColor="#00d4aa" />
+              <stop stopColor="#5ac8fa" />
+              <stop offset="1" stopColor="#007aff" />
             </linearGradient>
           </defs>
         </svg>
         <h1>PodCut</h1>
       </NavLink>
       <div className="navbar-links">
+        <div className="nav-segments" role="navigation" aria-label="Sections">
         <NavLink to="/" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} end>
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="9" cy="9" r="6" />
@@ -41,7 +43,9 @@ function Navbar() {
           </svg>
           Voices
         </NavLink>
-        <button className="nav-link theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+        </div>
+        <EngineToggle compact />
+        <button className="nav-link theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
           {theme === 'dark' ? (
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="10" cy="10" r="4" />
