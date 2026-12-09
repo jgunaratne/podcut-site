@@ -177,7 +177,7 @@ button { font-family: inherit; }
   color: var(--text-primary);
   flex-shrink: 0;
 }
-.navbar-brand svg { width: 26px; height: 26px; border-radius: 7px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
+.navbar-logo { width: 26px; height: 26px; border-radius: 7px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
 .navbar-brand h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.022em; }
 
 /* Segmented control */

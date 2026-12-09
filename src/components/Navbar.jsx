@@ -7,17 +7,8 @@ function Navbar() {
   return (
     <nav className="navbar">
       <NavLink to="/" className="navbar-brand">
-        <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect width="28" height="28" rx="8" fill="url(#grad)" />
-          <path d="M9 11.5C9 9.567 10.567 8 12.5 8h3C17.433 8 19 9.567 19 11.5v2C19 15.433 17.433 17 15.5 17h-3C10.567 17 9 15.433 9 13.5v-2Z" fill="white" fillOpacity="0.9" />
-          <path d="M12 17v2.5a1.5 1.5 0 003 0V17" stroke="white" strokeOpacity="0.9" strokeWidth="1.5" strokeLinecap="round" />
-          <defs>
-            <linearGradient id="grad" x1="0" y1="0" x2="28" y2="28">
-              <stop stopColor="#5ac8fa" />
-              <stop offset="1" stopColor="#007aff" />
-            </linearGradient>
-          </defs>
-        </svg>
+        {/* Logo: a sound wave sliced through — a podcast, cut. Also the favicon. */}
+        <img src="/favicon.svg" alt="" className="navbar-logo" />
         <h1>PodCut</h1>
       </NavLink>
       <div className="navbar-links">
