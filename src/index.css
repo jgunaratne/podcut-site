@@ -290,6 +290,12 @@ button { font-family: inherit; }
   letter-spacing: -0.02em;
   margin-bottom: 16px;
 }
+.home-section-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-secondary);
+}
 
 /* ── Search field ── */
 .search-bar-wrapper { position: relative; max-width: 620px; margin-bottom: 36px; }

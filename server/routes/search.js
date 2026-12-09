@@ -3,20 +3,33 @@ import { Router } from 'express';
 export const searchRouter = Router();
 
 // Apple's top podcasts chart, with feed URLs from the lookup API. Cached: the chart changes daily.
+// Apple's endpoints are sometimes slow, so it's fetched at startup, retried, and a stale chart is
+// served while a fresh one loads.
 const TOP_TTL_MS = 6 * 60 * 60 * 1000;
 let topCache = { at: 0, results: [] };
+let topLoading = null;
 
-searchRouter.get('/top', async (req, res) => {
-  if (Date.now() - topCache.at < TOP_TTL_MS && topCache.results.length) return res.json({ results: topCache.results });
-  try {
-    const chart = await fetch('https://rss.marketingtools.apple.com/api/v2/us/podcasts/top/24/podcasts.json', {
-      signal: AbortSignal.timeout(10000),
-    }).then((r) => r.json());
+async function fetchJson(url) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function loadTop() {
+  topLoading ||= (async () => {
+    const chart = await fetchJson('https://rss.marketingtools.apple.com/api/v2/us/podcasts/top/24/podcasts.json');
     const ids = (chart.feed?.results || []).map((p) => p.id);
     if (!ids.length) throw new Error('Empty chart');
-    const lookup = await fetch(`https://itunes.apple.com/lookup?id=${ids.join(',')}`, {
-      signal: AbortSignal.timeout(10000),
-    }).then((r) => r.json());
+    const lookup = await fetchJson(`https://itunes.apple.com/lookup?id=${ids.join(',')}`);
     const byId = new Map((lookup.results || []).map((p) => [String(p.collectionId), p]));
     const results = ids
       .map((id) => byId.get(id))
@@ -29,12 +42,27 @@ searchRouter.get('/top', async (req, res) => {
         feedUrl: p.feedUrl,
         genres: p.genres || [],
       }));
+    if (!results.length) throw new Error('No feeds found for the chart');
     topCache = { at: Date.now(), results };
-    res.json({ results });
-  } catch (err) {
+    return results;
+  })().catch((err) => {
     console.error('Top podcasts error:', err.message);
-    // Serve a stale chart rather than nothing.
-    if (topCache.results.length) return res.json({ results: topCache.results });
+    throw err;
+  }).finally(() => { topLoading = null; });
+  return topLoading;
+}
+
+loadTop().catch(() => { }); // warm the cache at startup
+
+searchRouter.get('/top', async (req, res) => {
+  const fresh = Date.now() - topCache.at < TOP_TTL_MS;
+  if (topCache.results.length) {
+    if (!fresh) loadTop().catch(() => { }); // refresh in the background
+    return res.json({ results: topCache.results });
+  }
+  try {
+    res.json({ results: await loadTop() });
+  } catch {
     res.status(502).json({ error: 'Could not load top podcasts', results: [] });
   }
 });

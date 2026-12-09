@@ -11,9 +11,21 @@ function SearchPage() {
   // Shown before anything is searched: podcasts opened recently, and Apple's top chart.
   const [recent, setRecent] = useState([]);
   const [top, setTop] = useState(null); // null while loading
+  const [topFailed, setTopFailed] = useState(false);
+  const loadTop = () => {
+    setTop(null);
+    setTopFailed(false);
+    fetch('/api/search/top')
+      .then((r) => r.json())
+      .then((d) => {
+        setTop(d.results || []);
+        if (!d.results?.length) setTopFailed(true);
+      })
+      .catch(() => { setTop([]); setTopFailed(true); });
+  };
   useEffect(() => {
     fetch('/api/recent').then((r) => r.json()).then((d) => setRecent(d.results || [])).catch(() => { });
-    fetch('/api/search/top').then((r) => r.json()).then((d) => setTop(d.results || [])).catch(() => setTop([]));
+    loadTop();
   }, []);
   const browsing = !query.trim();
 
@@ -81,9 +93,15 @@ function SearchPage() {
         </section>
       )}
 
-      {browsing && (top === null || top.length > 0) && (
+      {browsing && (
         <section className="home-section">
           <h3 className="home-section-title">Top podcasts</h3>
+          {topFailed && (
+            <div className="home-section-error">
+              Couldn't load the top podcasts from Apple.
+              <button className="btn btn-sm btn-outline" onClick={loadTop}>Try again</button>
+            </div>
+          )}
           <div className="podcast-grid">
             {top === null
               ? [1, 2, 3, 4, 5, 6].map((i) => (
