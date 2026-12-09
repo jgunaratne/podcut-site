@@ -497,7 +497,9 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
           const voice = await openVoice({ provider, sampleFile: sample.file, sampleText: sample.text, label: cutId });
           try {
             let skipped = 0;
+            let voiceStuck = false;
             for (const [i, line] of t.lines) {
+              if (voiceStuck) { skipped++; continue; }
               const prev = clips[i - 1];
               const next = clips[i];
               try {
@@ -510,9 +512,16 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
                 // One bad take shouldn't cost the other transitions; that join just stays a plain fade.
                 skipped++;
                 console.warn(`[cut ${cutId}] Transition before clip ${i} skipped: ${err.message}`);
+                // A timeout means the voice server is wedged (it runs one job at a time and keeps going
+                // after we hang up), so every later line would just wait out the timeout too.
+                if (err.name === 'TimeoutError') {
+                  voiceStuck = true;
+                  console.warn(`[cut ${cutId}] Voice server timed out; skipping the remaining transitions`);
+                }
               }
             }
-            if (skipped) warning = `${skipped} spoken transition(s) were skipped because the voice didn't read them cleanly.`;
+            if (voiceStuck) warning = `Spoken transitions were skipped because the voice server stopped responding (${skipped} of ${t.lines.size}).`;
+            else if (skipped) warning = `${skipped} spoken transition(s) were skipped because the voice didn't read them cleanly.`;
           } finally {
             await voice.close();
           }

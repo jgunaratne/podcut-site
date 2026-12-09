@@ -323,20 +323,29 @@ async function openQwenVoice({ sampleFile, sampleText, label, status }) {
     console.warn(`Could not save voice on the GPU computer (${err.message}); sending the sample with each line`);
   }
 
-  const synth = async (text) => {
+  // xvector: clone from the speaker embedding alone, without the sample's words. Less exact
+  // timbre, but some samples (fast talkers, long ones) send full in-context cloning into
+  // stuttering babble while the embedding reads the same line cleanly.
+  const synth = async (text, { xvector = false } = {}) => {
     const form = new FormData();
     form.append('text', text);
     form.append('language', language);
-    if (saved) {
+    if (xvector) {
+      form.append('ref_audio', await fileBlob(sampleFile, 'audio/wav'), path.basename(sampleFile));
+      form.append('x_vector_only_mode', 'true');
+    } else if (saved) {
       form.append('voice', name);
     } else {
       form.append('ref_audio', await fileBlob(sampleFile, 'audio/wav'), path.basename(sampleFile));
       if (sampleText) form.append('ref_text', sampleText);
     }
-    const res = await fetch(`${base}/v1/clone`, { method: 'POST', body: form, headers: localVoiceHeaders(), signal: AbortSignal.timeout(180000) });
+    const res = await fetch(`${base}/v1/clone`, { method: 'POST', body: form, headers: localVoiceHeaders(), signal: AbortSignal.timeout(120000) });
     if (!res.ok) throw new Error(`Voice server error ${res.status}: ${(await res.text()).slice(0, 300)}`);
     return Buffer.from(await res.arrayBuffer());
   };
+
+  // Once the full clone has garbled a line, this sample is likely to garble the rest too.
+  let preferXvector = false;
 
   return {
     description: `${status.active} on the GPU computer${status.gpu ? ` (${status.gpu})` : ''}`,
@@ -344,13 +353,16 @@ async function openQwenVoice({ sampleFile, sampleText, label, status }) {
       const outFile = `${outBase}.wav`;
       let lastHeard = '';
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const buf = await synth(text);
+        // Full clone first; after one bad take, the embedding-only clone.
+        const xvector = preferXvector || attempt > 1;
+        const buf = await synth(text, { xvector });
         if (buf.length < 500) throw new Error('Voice server returned empty audio');
         fs.writeFileSync(outFile, buf);
         const check = await saysExactly(buf, text).catch(() => ({ ok: true }));
         if (check.ok) return outFile;
         lastHeard = check.heard;
-        console.warn(`Cloned voice said "${check.heard.slice(0, 160)}" instead of the line — regenerating (${attempt}/3)`);
+        if (!xvector) preferXvector = true;
+        console.warn(`Cloned voice said "${check.heard.slice(0, 160)}" instead of the line — regenerating${xvector ? '' : ' from the speaker embedding only'} (${attempt}/3)`);
       }
       throw new Error(`The cloned voice did not read the line cleanly (heard "${lastHeard.slice(0, 120)}")`);
     },
