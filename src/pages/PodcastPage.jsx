@@ -19,7 +19,7 @@ function PodcastPage() {
     const fetchPodcast = async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/podcast/${id}?feedUrl=${encodeURIComponent(feedUrl)}`);
+        const res = await fetch(`/api/podcast/${id}?feedUrl=${encodeURIComponent(feedUrl)}&art=${encodeURIComponent(artworkUrl || '')}&artist=${encodeURIComponent(artistName || '')}&name=${encodeURIComponent(podcastName || '')}`);
         const data = await res.json();
         // Use artwork from search if feed doesn't have one
         if (!data.image && artworkUrl) data.image = artworkUrl;

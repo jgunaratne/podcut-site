@@ -8,6 +8,15 @@ function SearchPage() {
   const [searched, setSearched] = useState(false);
   const debounceRef = useRef(null);
 
+  // Shown before anything is searched: podcasts opened recently, and Apple's top chart.
+  const [recent, setRecent] = useState([]);
+  const [top, setTop] = useState(null); // null while loading
+  useEffect(() => {
+    fetch('/api/recent').then((r) => r.json()).then((d) => setRecent(d.results || [])).catch(() => { });
+    fetch('/api/search/top').then((r) => r.json()).then((d) => setTop(d.results || [])).catch(() => setTop([]));
+  }, []);
+  const browsing = !query.trim();
+
   useEffect(() => {
     if (!query.trim()) {
       setResults([]);
@@ -61,7 +70,36 @@ function SearchPage() {
         )}
       </div>
 
-      {results.length > 0 && (
+      {browsing && recent.length > 0 && (
+        <section className="home-section">
+          <h3 className="home-section-title">Recently viewed</h3>
+          <div className="podcast-grid">
+            {recent.map((podcast) => (
+              <PodcastCard key={podcast.collectionId} podcast={podcast} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {browsing && (top === null || top.length > 0) && (
+        <section className="home-section">
+          <h3 className="home-section-title">Top podcasts</h3>
+          <div className="podcast-grid">
+            {top === null
+              ? [1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} style={{ borderRadius: 16, overflow: 'hidden' }}>
+                  <div className="loading-skeleton" style={{ width: '100%', aspectRatio: '1', marginBottom: 8 }} />
+                  <div className="loading-skeleton" style={{ width: '80%', height: 16, margin: '8px 14px' }} />
+                </div>
+              ))
+              : top.map((podcast) => (
+                <PodcastCard key={podcast.collectionId} podcast={podcast} />
+              ))}
+          </div>
+        </section>
+      )}
+
+      {!browsing && results.length > 0 && (
         <div className="podcast-grid">
           {results.map(podcast => (
             <PodcastCard key={podcast.collectionId} podcast={podcast} />

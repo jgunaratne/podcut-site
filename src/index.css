@@ -282,6 +282,15 @@ button { font-family: inherit; }
   max-width: 620px;
 }
 
+/* ── Home page sections (before a search) ── */
+.home-section { margin-bottom: 40px; }
+.home-section-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-bottom: 16px;
+}
+
 /* ── Search field ── */
 .search-bar-wrapper { position: relative; max-width: 620px; margin-bottom: 36px; }
 .search-icon {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'crypto';
+import { recordRecent } from './recent.js';
 
 export const podcastRouter = Router();
 
@@ -50,6 +51,20 @@ podcastRouter.get('/:id', async (req, res) => {
       image: channel['itunes:image']?.['@_href'] || channel.image?.url || '',
       episodes,
     };
+
+    // Remember it for "Recently viewed" on the home page. The card art passed along from search
+    // (?art=) is Apple's square 600px artwork, so prefer it over the feed's (often huge) image.
+    try {
+      recordRecent({
+        collectionId: podcast.collectionId,
+        name: podcast.title || req.query.name,
+        artist: podcast.author || req.query.artist,
+        artwork: req.query.art || podcast.image,
+        feedUrl,
+      });
+    } catch (err) {
+      console.warn('Could not record recent podcast:', err.message);
+    }
 
     res.json(podcast);
   } catch (err) {
