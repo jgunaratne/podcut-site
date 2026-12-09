@@ -62,6 +62,8 @@ const TRANSITION_SCHEMA = {
   type: 'OBJECT',
   properties: {
     mainSpeaker: { type: 'STRING' },
+    mainSpeakerRole: { type: 'STRING', enum: ['host', 'most_talkative'] },
+    mainSpeakerLabel: { type: 'STRING' },
     otherNamesForMainSpeaker: { type: 'ARRAY', items: { type: 'STRING' } },
     voiceSamples: {
       type: 'ARRAY',
@@ -81,7 +83,7 @@ const TRANSITION_SCHEMA = {
     },
   },
   required: ['mainSpeaker', 'voiceSamples', 'transitions'],
-  propertyOrdering: ['mainSpeaker', 'otherNamesForMainSpeaker', 'voiceSamples', 'transitions'],
+  propertyOrdering: ['mainSpeaker', 'mainSpeakerRole', 'mainSpeakerLabel', 'otherNamesForMainSpeaker', 'voiceSamples', 'transitions'],
 };
 
 const MIN_MINUTES = 1;
@@ -224,7 +226,7 @@ function speaksAsSelf(line) {
  * neutral, third-person narrator line, and points at a clean stretch of the host talking alone
  * for the voice to be based on.
  */
-async function planTransitions({ segments, clips, episodeTitle }) {
+async function planTransitions({ segments, clips, episodeTitle, podcastTitle, podcastAuthor }) {
   const joins = clips.slice(1).map((clip, k) => {
     const prev = clips[k];
     const skipped = textOf(segments, prev.endSegment + 1, clip.startSegment - 1);
@@ -234,20 +236,30 @@ async function planTransitions({ segments, clips, episodeTitle }) {
   Start of next clip: "${textOf(segments, clip.startSegment, clip.startSegment + 3).slice(0, 400)}…"`;
   }).join('\n\n');
 
+  const hasLabels = segments.some((seg) => seg.speaker);
   const prompt = `You are finishing an edited, shortened version of a podcast episode so it sounds seamless.
 The edit keeps ${clips.length} clips from the original; the joins between them are listed below.
 
+PODCAST: ${podcastTitle || 'Unknown'}${podcastAuthor ? ` (by ${podcastAuthor})` : ''}
 EPISODE: ${episodeTitle || 'Untitled'}
 
-TASK 1 — main speaker. Identify the person who speaks the most in the episode (usually the host).
-Return their name as mainSpeaker ("" if never stated) and any other ways they are referred to
-(first name, nickname, "the host") in otherNamesForMainSpeaker.
+TASK 1 — whose voice. The transition lines are read in the voice of the show's HOST whenever there is one:
+the person who presents the show — opens it, introduces themselves and the guests, asks the questions,
+reads the ads. The podcast's author often names them. With co-hosts, choose the lead host (the one who
+opens the episode). Set mainSpeakerRole to "host".
+Only if the episode has no identifiable host (e.g. a speech, or a recording with no presenter), choose
+the person who speaks the most and set mainSpeakerRole to "most_talkative".
+Return their name as mainSpeaker ("" if never stated), the speaker label the transcript uses for them
+(e.g. "Speaker 1", "" if the transcript has no labels) as mainSpeakerLabel, and any other ways they are
+referred to (first name, nickname, "the host") in otherNamesForMainSpeaker. The person chosen here is
+called the MAIN SPEAKER below.
 
 TASK 2 — voice samples. The transition lines will be read in the MAIN SPEAKER's cloned voice. Give up to
 three candidate runs of transcript lines, best first, each 8–15 seconds long, where ONLY the main speaker
 is talking — clearly, in a normal speaking voice, with no music, ads, laughter, other voices or cross-talk.
-Prefer runs from the body of the episode over the cold open. Return startSegment and endSegment
-(inclusive line numbers) for each.
+Every line in a run must carry the main speaker's label. Prefer runs from the body of the episode over
+the cold open (which may be a clip of a guest). Return startSegment and endSegment (inclusive line
+numbers) for each.
 
 TASK 3 — transitions. For each join decide whether a listener would be confused or jolted by the jump.
 If so, write ONE short line (6–20 words) to play before the next clip. Because it is heard in the main
@@ -268,8 +280,8 @@ Return one entry per join, with "before" set to the clip number after the join.
 JOINS:
 ${joins}
 
-FULL TRANSCRIPT (each line is "[line] [start–end] text"):
-${buildIndexedTranscript(segments)}`;
+FULL TRANSCRIPT (each line is "[line] [start–end] ${hasLabels ? 'Speaker: ' : ''}text"):
+${buildIndexedTranscript(segments, undefined, { speakers: hasLabels })}`;
 
   const plan = await generateJSON({
     model: CUT_MODEL, location: CUT_LOCATION, label: 'cut transitions',
@@ -278,14 +290,19 @@ ${buildIndexedTranscript(segments)}`;
 
   // Clamp each candidate voice sample to 6–15 s of real segments.
   const last = segments.length - 1;
-  const samples = (plan.voiceSamples || []).slice(0, 3).map((v) => {
+  // Prefer samples in which every line is labelled as the chosen speaker. Only a preference: labels
+  // come from separately transcribed chunks, so "Speaker 1" isn't always the same person throughout.
+  const label = String(plan.mainSpeakerLabel || '').trim();
+  const isTheirs = (a, b) => !label || !hasLabels || segments.slice(a, b + 1).every((seg) => !seg.speaker || seg.speaker === label);
+  const candidates = (plan.voiceSamples || []).slice(0, 3).map((v) => {
     let a = Math.max(0, Math.min(last, Number(v?.startSegment) || 0));
     let b = Math.max(a, Math.min(last, Number(v?.endSegment) || a));
     // Voice cloners work best on 3–15 s of clean speech; whole lines keep the reference text exact.
     while (b > a && segments[b].end - segments[a].start > 15) b--;
     while (b < last && segments[b].end - segments[a].start < 6 && segments[b + 1].end - segments[a].start <= 15) b++;
-    return { start: segments[a].start, end: segments[b].end, text: textOf(segments, a, b) };
+    return { start: segments[a].start, end: segments[b].end, text: textOf(segments, a, b), theirs: isTheirs(a, b) };
   });
+  const samples = [...candidates.filter((c) => c.theirs), ...candidates.filter((c) => !c.theirs)];
   if (!samples.length) throw new Error('Gemini did not pick a voice sample');
 
   // Lines play in the main speaker's voice, so they must not mention that person or say "I"/"we".
@@ -310,8 +327,9 @@ ${buildIndexedTranscript(segments)}`;
     lines.set(i, line);
   }
   await dropUnsupported(lines, segments, clips);
-  return { lines, mainSpeaker: plan.mainSpeaker || '', samples };
+  return { lines, mainSpeaker: plan.mainSpeaker || '', role: plan.mainSpeakerRole || 'host', samples };
 }
+
 
 const FACT_CHECK_SCHEMA = {
   type: 'OBJECT',
@@ -374,44 +392,67 @@ const NOT_NAMES = new Set(['the', 'host', 'hosts', 'co-host', 'cohost', 'present
 const SAMPLE_CHECK_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    speakers: { type: 'INTEGER' },
-    music: { type: 'BOOLEAN' },
-    clean: { type: 'BOOLEAN' },
+    clips: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          clip: { type: 'INTEGER' },
+          speakers: { type: 'INTEGER' },
+          music: { type: 'BOOLEAN' },
+          clean: { type: 'BOOLEAN' },
+          voiceGroup: { type: 'INTEGER' },
+        },
+        required: ['clip', 'speakers', 'music', 'clean', 'voiceGroup'],
+      },
+    },
   },
-  required: ['speakers', 'music', 'clean'],
+  required: ['clips'],
 };
 
 /**
- * Cut the first candidate that is really one person talking, with no music or other voices —
- * the voice clone copies whatever is in the sample. Falls back to the first candidate.
+ * Choose the voice sample. All candidates are checked in one go: each must be one person talking
+ * clearly with no music (the clone copies whatever is in the sample), and clips are grouped by
+ * voice so that a clip of someone else — a guest in the cold open, a mislabelled line — is
+ * outvoted by the others. Falls back to the first candidate if the check can't run.
  */
-async function pickVoiceSample(episodeFile, samples, workDir) {
-  let first = null;
+async function pickVoiceSample(episodeFile, samples, workDir, who) {
+  const files = [];
   for (const [k, sample] of samples.entries()) {
-    const file = await extractSample(episodeFile, sample.start, sample.end, path.join(workDir, `voice-sample-${k}.wav`));
-    if (!first) first = { ...sample, file };
-    try {
-      const check = await generateJSON({
-        model: MODELS.check,
-        label: 'voice sample check',
-        schema: SAMPLE_CHECK_SCHEMA,
-        config: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
-        input: [
-          { inlineData: { mimeType: 'audio/wav', data: fs.readFileSync(file).toString('base64') } },
-          { text: 'How many different people speak in this clip? Is there music? clean = exactly one person speaks throughout, clearly, with no music, laughter or other voices.' },
-        ],
-      });
-      if (check.clean && check.speakers === 1 && !check.music) return { ...sample, file };
-      console.warn(`Voice sample ${k + 1} rejected (${check.speakers} speaker(s)${check.music ? ', music' : ''})`);
-    } catch (err) {
-      console.warn(`Voice sample check failed: ${err.message}`);
-      return first;
-    }
+    files.push({ ...sample, file: await extractSample(episodeFile, sample.start, sample.end, path.join(workDir, `voice-sample-${k}.wav`)) });
   }
-  return first;
+  if (files.length === 0) throw new Error('No voice sample');
+  try {
+    const input = [];
+    files.forEach((f, k) => {
+      input.push({ text: `Clip ${k + 1}:` });
+      input.push({ inlineData: { mimeType: 'audio/wav', data: fs.readFileSync(f.file).toString('base64') } });
+    });
+    input.push({ text: `These clips should all be ${who || 'the same person'}. For each clip: how many different people speak, is there music, and clean = exactly one person speaks throughout, clearly, with no music, laughter or other voices. Then give each clip a voiceGroup number so that clips spoken by the same person share a number (start at 1).` });
+    const { clips = [] } = await generateJSON({
+      model: MODELS.check,
+      label: 'voice sample check',
+      schema: SAMPLE_CHECK_SCHEMA,
+      config: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+      input,
+    });
+    const ok = (c) => c && c.clean && c.speakers === 1 && !c.music;
+    // The voice most of the clean clips share is taken to be the right person.
+    const votes = {};
+    for (const c of clips) if (ok(c)) votes[c.voiceGroup] = (votes[c.voiceGroup] || 0) + 1;
+    const best = Object.entries(votes).sort((x, y) => y[1] - x[1])[0]?.[0];
+    for (const [k, f] of files.entries()) {
+      const c = clips.find((x) => x.clip === k + 1);
+      if (ok(c) && String(c.voiceGroup) === best) return f;
+      if (c) console.warn(`Voice sample ${k + 1} not used (${c.speakers} speaker(s)${c.music ? ', music' : ''}${ok(c) ? ', different voice from the others' : ''})`);
+    }
+  } catch (err) {
+    console.warn(`Voice sample check failed: ${err.message}`);
+  }
+  return files[0];
 }
 
-async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth, engine }) {
+async function processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine }) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `podcut-${cutId}-`));
   let warning = null;
   const episodeMin = Math.max(1, (segments.at(-1)?.end || targetSec) / 60);
@@ -445,14 +486,14 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
     if (smooth && clips.length > 1) {
       try {
         setStage(cutId, 'transitions');
-        const t = await planTransitions({ segments, clips, episodeTitle });
+        const t = await planTransitions({ segments, clips, episodeTitle, podcastTitle, podcastAuthor });
         const { provider, detail: voiceDetail } = await resolveVoice(engine);
         replan(cutId, 'voice', t.lines.size ? `cut:voice:${provider || 'gemini'}` : null, t.lines.size);
         if (t.lines.size) {
           setStage(cutId, 'voice');
           if (!provider) throw new Error(voiceDetail || 'No transition voice is available');
-          const sample = await pickVoiceSample(episodeFile, t.samples, workDir);
-          console.log(`[cut ${cutId}] Voice: ${t.mainSpeaker || 'main speaker'}, sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
+          const sample = await pickVoiceSample(episodeFile, t.samples, workDir, t.mainSpeaker ? `${t.mainSpeaker}${t.role === 'host' ? ', the host' : ''}` : '');
+          console.log(`[cut ${cutId}] Voice: ${t.mainSpeaker || 'unnamed'} (${t.role === 'host' ? 'host' : 'most talkative, no host'}), sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
           const voice = await openVoice({ provider, sampleFile: sample.file, sampleText: sample.text, label: cutId });
           try {
             let skipped = 0;
@@ -547,7 +588,7 @@ cutRouter.get('/cut/options', async (req, res) => {
 
 // Create (or reuse) a cut of an episode at the requested length.
 cutRouter.post('/cut', async (req, res) => {
-  const { episodeId, audioUrl, episodeTitle, preferences = '', force = false } = req.body || {};
+  const { episodeId, audioUrl, episodeTitle, podcastTitle = '', podcastAuthor = '', preferences = '', force = false } = req.body || {};
   const smooth = !!req.body?.smooth;
   const engine = ['gpu', 'gemini'].includes(req.body?.engine) ? req.body.engine : undefined;
   if (smooth && !(await resolveVoice(engine)).provider) {
@@ -593,7 +634,7 @@ cutRouter.post('/cut', async (req, res) => {
               VALUES (?, ?, ?, ?, ?, ?, 'processing', 'queued')`)
     .run(cutId, episodeId, episodeTitle || null, targetMinutes, preferences.trim(), smooth ? 1 : 0);
 
-  processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, smooth, engine });
+  processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine });
   res.status(202).json(serialize(db.prepare('SELECT * FROM cuts WHERE id = ?').get(cutId)));
 });
 

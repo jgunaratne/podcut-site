@@ -11,7 +11,7 @@ const STAGE_LABEL = {
   planning: 'Gemini is picking the best parts…',
   downloading: 'Fetching the episode audio…',
   transitions: 'Writing transitions between clips…',
-  voice: 'Recording transitions in the main speaker’s voice…',
+  voice: 'Recording transitions in the host’s voice…',
   rendering: 'Editing the new audio file…',
 };
 
@@ -142,6 +142,8 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           episodeId: episode.id,
           audioUrl: episode.audioUrl,
           episodeTitle: episode.title,
+          podcastTitle: podcast?.title || '',
+          podcastAuthor: podcast?.author || '',
           targetMinutes,
           preferences,
           smooth: useSmooth,
@@ -245,7 +247,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           <span className="cut-smooth-title">Smooth transitions</span>
           <span className="cut-hint">
             Where a jump between clips would feel abrupt, a short line signposts what comes next, read in the
-            main speaker's voice. Joins are also levelled and faded so the edit sounds seamless.
+            host's voice (or the main speaker's, if the show has no host). Joins are also levelled and faded so the edit sounds seamless.
             {smoothOption?.available && smoothOption.detail && <> Voice: {smoothOption.detail} · <Link to="/voices">voice settings</Link></>}
             {smoothOption && !smoothOption.available && (
               <> {smoothOption.detail ? `${smoothOption.detail}. ` : 'No voice model is set up. '}

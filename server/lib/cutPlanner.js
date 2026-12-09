@@ -15,8 +15,8 @@ const fmt = (seconds) => {
 export const formatTime = fmt;
 
 /** Transcript lines Gemini sees: "[idx] [M:SS–M:SS] text". */
-export function buildIndexedTranscript(segments, maxChars = 400000) {
-  const lines = segments.map((seg, i) => `[${i}] [${fmt(seg.start)}–${fmt(seg.end)}] ${String(seg.text || '').trim()}`);
+export function buildIndexedTranscript(segments, maxChars = 400000, { speakers = false } = {}) {
+  const lines = segments.map((seg, i) => `[${i}] [${fmt(seg.start)}–${fmt(seg.end)}] ${speakers && seg.speaker ? `${seg.speaker}: ` : ''}${String(seg.text || '').trim()}`);
   let out = lines.join('\n');
   if (out.length > maxChars) out = out.slice(0, maxChars);
   return out;

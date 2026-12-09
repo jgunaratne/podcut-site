@@ -136,7 +136,7 @@ is used automatically and the switch shows an amber dot. The choice is remembere
 each request; without one, `TRANSITION_VOICE=auto` uses the local server when configured, then ElevenLabs,
 then Gemini.
 
-Because transitions are heard in the main speaker's own voice, they never mention that person or say "I"/"we":
+Transitions are read in the show's host's voice (the feed's author and the transcript identify them); only when an episode has no host is the person who speaks most used. Because transitions are heard in that person's own voice, they never mention that person or say "I"/"we":
 they name the topic or the other people ("Next: why separate accounts left Sabrina afraid to spend."). The voice
 sample is checked by ear (Gemini) to be that one person talking with no music, and every line is fact-checked
 against the transcript around its join; anything unsupported is dropped.
