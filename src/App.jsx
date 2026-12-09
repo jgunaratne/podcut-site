@@ -21,12 +21,19 @@ function App() {
   const [toasts, setToasts] = useState([]);
   const [pendingTranscriptions, setPendingTranscriptions] = useState({});
 
-  // Where the heavy lifting runs: the GPU computer or Gemini. Remembered per browser; the server
-  // falls back to Gemini when the GPU computer is unreachable.
-  const [engine, setEngineState] = useState(() => localStorage.getItem('podcut-engine') || 'gpu');
-  const setEngine = useCallback((value) => {
-    localStorage.setItem('podcut-engine', value);
-    setEngineState(value);
+  // Where each kind of work runs: the GPU computer or Gemini, chosen separately for transcription
+  // ("transcribe") and the transition voice ("voice"). Remembered per browser; the server falls back
+  // to Gemini when the GPU computer can't do the job.
+  const [engines, setEngines] = useState(() => {
+    const legacy = localStorage.getItem('podcut-engine'); // the old single switch
+    return {
+      transcribe: localStorage.getItem('podcut-engine-transcribe') || legacy || 'gpu',
+      voice: localStorage.getItem('podcut-engine-voice') || legacy || 'gpu',
+    };
+  });
+  const setEngine = useCallback((kind, value) => {
+    localStorage.setItem(`podcut-engine-${kind}`, value);
+    setEngines((prev) => ({ ...prev, [kind]: value }));
   }, []);
   const [processing, setProcessing] = useState(null); // /api/processing/status
   useEffect(() => {
@@ -39,10 +46,6 @@ function App() {
     const timer = setInterval(load, 20000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  // What will actually run right now for the chosen engine.
-  const gpuUsable = !!processing?.gpu?.online;
-  const effectiveEngine = engine === 'gpu' && !gpuUsable ? 'gemini' : engine;
-
   // Theme: follow the system appearance until the user picks one with the toggle.
   const systemTheme = () => (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const [theme, setTheme] = useState(() => localStorage.getItem('podcut-theme') || systemTheme());
@@ -156,7 +159,7 @@ function App() {
             episodeId: episode.id,
             podcastId: podcast?.collectionId,
             episodeTitle: episode.title,
-            engine,
+            engine: processing && !processing.gpu?.transcription?.configured ? 'gemini' : engines.transcribe,
           }),
         });
 
@@ -206,14 +209,14 @@ function App() {
         return next;
       });
     }
-  }, [pendingTranscriptions, addToast, engine]);
+  }, [pendingTranscriptions, addToast, engines.transcribe, processing]);
 
   return (
     <PlayerContext.Provider value={{
       currentEpisode, podcastMeta, playEpisode, seekTo, audioRef,
       addToast, startTranscription, pendingTranscriptions,
       theme, toggleTheme,
-      engine, setEngine, processing, effectiveEngine,
+      engines, setEngine, processing,
     }}>
       <div className="app-layout">
         <Navbar />

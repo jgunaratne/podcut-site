@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
+import EngineToggle from '../components/EngineToggle.jsx';
 import TranscriptionPanel from '../components/TranscriptionPanel.jsx';
 import CutPanel, { parseDuration } from '../components/CutPanel.jsx';
 import { formatDuration } from '../utils/format.js';
@@ -223,6 +224,11 @@ function EpisodePage() {
                 )}
               </button>
             </div>
+            {!transcription && (
+              <div className="episode-engine">
+                <EngineToggle kind="transcribe" label="Transcribe with" disabled={transcribing} />
+              </div>
+            )}
           </div>
         </div>
 

@@ -82,14 +82,17 @@ function VoiceModelsPage() {
         </p>
 
         <div className="voice-setup engine-card">
-          <h3>Run AI work on</h3>
-          <EngineToggle />
+          <h3>Where the work runs</h3>
+          <EngineToggle kind="transcribe" label="Transcription" />
+          <EngineToggle kind="voice" label="Transition voice" />
           <p>
-            <strong>GPU computer</strong>: transition lines are read by a voice-cloning model on your own machine, in
-            the podcast's main speaker's voice (and transcription runs there too if a GPU transcription server is set up).
+            <strong>Transcription</strong>: the GPU computer runs speech-to-text locally (when a GPU transcription
+            server is set up); Gemini transcribes the audio in the cloud.
             <br />
-            <strong>Gemini</strong>: everything runs in the cloud; transitions use a Gemini voice designed to resemble
-            the main speaker. If the GPU computer is offline, Gemini is used automatically.
+            <strong>Transition voice</strong>: the GPU computer clones the podcast's main speaker with an open model;
+            Gemini reads the lines in a designed voice that resembles them.
+            <br />
+            Either way, if the GPU computer is offline Gemini steps in automatically.
           </p>
         </div>
 
@@ -167,10 +170,10 @@ function VoiceModelsPage() {
                       {e.status === 'error' ? 'Restart' : 'Use this model'}
                     </button>
                   )}
-                  {e.status === 'active' && (
+                  {e.status === 'active' && !e.fixed && (
                     <button className="btn btn-sm btn-outline" onClick={() => act('deactivate')}>Stop</button>
                   )}
-                  {e.status !== 'not_installed' && (
+                  {e.status !== 'not_installed' && !e.fixed && (
                     <button className="btn btn-sm btn-outline" onClick={() => toggleLog(e.id)}>
                       {logs[e.id] != null ? 'Hide log' : 'Install log'}
                     </button>

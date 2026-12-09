@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
 import JobProgress from './JobProgress.jsx';
+import EngineToggle from './EngineToggle.jsx';
 
 const PRESETS = [5, 10, 15, 20, 30, 45, 60];
 const PREFS_KEY = 'podcut-cut-prefs';
@@ -43,7 +44,8 @@ export const parseDuration = (value) => {
 };
 
 function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTranscription }) {
-  const { playEpisode, seekTo, currentEpisode, addToast, engine, processing } = usePlayer();
+  const { playEpisode, seekTo, currentEpisode, addToast, engines, processing } = usePlayer();
+  const engine = processing && !processing.gpu?.voice?.configured ? 'gemini' : engines.voice;
   const saved = useRef(loadPrefs()).current;
   const [minutes, setMinutes] = useState(saved.minutes);
   const [customMinutes, setCustomMinutes] = useState(PRESETS.includes(saved.minutes) ? '' : String(saved.minutes));
@@ -78,7 +80,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
     return () => clearTimeout(pollRef.current);
   }, [refreshCuts]);
 
-  // Re-check when the engine toggle flips or the GPU computer comes and goes.
+  // Re-check when the voice toggle flips or the GPU computer comes and goes.
   const gpuOnline = !!processing?.gpu?.online;
   const gpuVoiceReady = !!processing?.gpu?.voice?.ready;
   useEffect(() => {
@@ -252,6 +254,10 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           </span>
         </span>
       </label>
+
+      <div className="cut-engine">
+        <EngineToggle kind="voice" label="Transition voice" disabled={busy || !smoothOn} />
+      </div>
 
       <div className="cut-actions">
         <button className="btn btn-primary" onClick={() => createCut(false)} disabled={!validMinutes || busy || !episode?.audioUrl}>

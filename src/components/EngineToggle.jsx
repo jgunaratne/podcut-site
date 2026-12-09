@@ -1,49 +1,71 @@
 import { usePlayer } from '../App.jsx';
 
-/**
- * GPU computer ⇄ Gemini switch. Choosing the GPU computer while it's offline is allowed (it will
- * be used as soon as it comes back); until then work runs on Gemini, and the dot says so.
- */
-function EngineToggle({ compact = false }) {
-  const { engine, setEngine, processing, effectiveEngine } = usePlayer();
+/** What the GPU computer can do for each kind of work, from /api/processing/status. */
+export function gpuState(processing, kind) {
   const gpu = processing?.gpu;
-  const gpuConfigured = !!gpu?.configured;
-  const online = !!gpu?.online;
+  const host = gpu?.host ? ` (${gpu.host})` : '';
+  if (kind === 'transcribe') {
+    const t = gpu?.transcription;
+    if (!t?.configured) return { configured: false, online: false, note: 'No GPU transcription server is set up (GPU_SERVER)' };
+    return t.reachable
+      ? { configured: true, online: true, note: `GPU computer${host} is online` }
+      : { configured: true, online: false, note: `GPU computer${host} is offline — transcribing with Gemini until it's back` };
+  }
+  const v = gpu?.voice;
+  if (!v?.configured) return { configured: false, online: false, note: 'No GPU voice server is set up (VOICE_CLONE_SERVER)' };
+  if (v.ready) return { configured: true, online: true, note: `GPU computer${host} is online · ${v.model}` };
+  return {
+    configured: true,
+    online: false,
+    note: v.reachable
+      ? `GPU computer${host} has no voice model loaded — using Gemini's voice until one is`
+      : `GPU computer${host} is offline — using Gemini's voice until it's back`,
+  };
+}
 
-  const gpuTitle = !gpuConfigured
-    ? 'No GPU computer is set up'
-    : online
-      ? `GPU computer${gpu.host ? ` (${gpu.host})` : ''} is online${gpu.voice?.model ? ` · voice model ${gpu.voice.model}` : ''}`
-      : `GPU computer${gpu.host ? ` (${gpu.host})` : ''} is offline — Gemini is used until it's back`;
+/**
+ * GPU computer ⇄ Gemini switch for one kind of work: kind="transcribe" or kind="voice".
+ * Choosing the GPU computer while it's offline is allowed (it's used once it's back); the note
+ * says Gemini is covering until then.
+ */
+function EngineToggle({ kind, label, showNote = true, disabled = false }) {
+  const { engines, setEngine, processing } = usePlayer();
+  const gpu = gpuState(processing, kind);
+  // Without a GPU server for this kind of work there is nothing to choose: show Gemini.
+  const choice = gpu.configured || !processing ? engines[kind] : 'gemini';
 
   return (
-    <div className={`engine-toggle ${compact ? 'compact' : ''}`}>
-      <div className="engine-segments" role="radiogroup" aria-label="Run AI work on">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={engine === 'gpu'}
-          className={`engine-seg ${engine === 'gpu' ? 'active' : ''}`}
-          onClick={() => setEngine('gpu')}
-          disabled={!gpuConfigured}
-          title={gpuTitle}
-        >
-          <span className={`engine-dot ${online ? 'online' : 'offline'}`} aria-hidden="true" />
-          {compact ? 'GPU' : 'GPU computer'}
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={engine === 'gemini'}
-          className={`engine-seg ${engine === 'gemini' ? 'active' : ''}`}
-          onClick={() => setEngine('gemini')}
-          title="Gemini, in the cloud"
-        >
-          Gemini
-        </button>
+    <div className="engine-toggle">
+      <div className="engine-row">
+        {label && <span className="engine-label">{label}</span>}
+        <div className="engine-segments" role="radiogroup" aria-label={label || 'Run on'}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === 'gpu'}
+            className={`engine-seg ${choice === 'gpu' ? 'active' : ''}`}
+            onClick={() => setEngine(kind, 'gpu')}
+            disabled={disabled || !gpu.configured}
+            title={gpu.note}
+          >
+            <span className={`engine-dot ${gpu.online ? 'online' : 'offline'}`} aria-hidden="true" />
+            GPU
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === 'gemini'}
+            className={`engine-seg ${choice === 'gemini' ? 'active' : ''}`}
+            onClick={() => setEngine(kind, 'gemini')}
+            disabled={disabled}
+            title="Gemini, in the cloud"
+          >
+            Gemini
+          </button>
+        </div>
       </div>
-      {!compact && engine === 'gpu' && effectiveEngine === 'gemini' && (
-        <div className="engine-note">{gpuTitle}</div>
+      {showNote && processing && (choice === 'gpu' ? !gpu.online : !gpu.configured) && (
+        <div className="engine-note">{gpu.note}</div>
       )}
     </div>
   );

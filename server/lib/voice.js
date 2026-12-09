@@ -15,18 +15,43 @@ const ELEVEN_MODEL = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
 export const localVoiceHeaders = () =>
   process.env.VOICE_SERVER_TOKEN ? { Authorization: `Bearer ${process.env.VOICE_SERVER_TOKEN}` } : {};
 
-/** Ask the local voice server whether a model is loaded and ready. */
-export async function localVoiceStatus() {
-  if (!process.env.VOICE_CLONE_SERVER) return { configured: false };
+const localBase = () => process.env.VOICE_CLONE_SERVER?.replace(/\/$/, '');
+
+/**
+ * Two kinds of GPU voice server are supported:
+ *   "qwen"    — a Qwen3-TTS service with /health and /v1/clone, /v1/voices (always loaded)
+ *   "manager" — voice-server/ from this repo (/api/health, installable engines)
+ * Detected from whichever health endpoint answers.
+ */
+async function probeLocal() {
+  const base = localBase();
+  const get = async (p) => {
+    const res = await fetch(`${base}${p}`, { headers: localVoiceHeaders(), signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
   try {
-    const res = await fetch(`${process.env.VOICE_CLONE_SERVER.replace(/\/$/, '')}/api/health`, {
-      headers: localVoiceHeaders(), signal: AbortSignal.timeout(3000),
-    });
-    if (!res.ok) return { configured: true, reachable: false, error: `HTTP ${res.status}` };
-    return { configured: true, reachable: true, ...(await res.json()) };
+    const h = await get('/health');
+    if (h?.status === 'ok' && h.model) {
+      const name = String(h.model).split('/').pop().replace(/-12Hz|-Base/g, '').replace(/-/g, ' ');
+      return {
+        configured: true, reachable: true, ready: true, flavor: 'qwen',
+        active: name, model: h.model, gpu: h.gpu_name || null,
+        vramFreeGb: h.vram_free_gb, languages: h.supported_languages || [],
+      };
+    }
+  } catch { /* try the other kind */ }
+  try {
+    return { configured: true, reachable: true, flavor: 'manager', ...(await get('/api/health')) };
   } catch (err) {
     return { configured: true, reachable: false, error: err.message };
   }
+}
+
+/** Ask the GPU voice server whether a model is loaded and ready. */
+export async function localVoiceStatus() {
+  if (!localBase()) return { configured: false };
+  return probeLocal();
 }
 
 export function voiceProvider() {
@@ -271,13 +296,81 @@ async function writeResponse(res, outFile) {
   return outFile;
 }
 
+const QWEN_LANGUAGES = { en: 'English', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', de: 'German', fr: 'French', ru: 'Russian', pt: 'Portuguese', es: 'Spanish', it: 'Italian' };
+
+/**
+ * Qwen3-TTS service on the GPU computer. The main speaker's sample is saved as a voice profile
+ * for the length of the cut (so it isn't re-encoded for every line), each line is synthesized
+ * from it and checked by ear like the Gemini voice, and the profile is deleted afterwards.
+ */
+async function openQwenVoice({ sampleFile, sampleText, label, status }) {
+  const base = localBase();
+  const lang = process.env.VOICE_LANGUAGE || 'en';
+  const language = QWEN_LANGUAGES[lang.toLowerCase()] || (lang.length > 2 ? lang : 'Auto');
+  const name = `podcut-${label}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64);
+
+  // Save the voice; if that fails, every line carries the reference audio instead.
+  let saved = false;
+  try {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('ref_audio', await fileBlob(sampleFile, 'audio/wav'), path.basename(sampleFile));
+    if (sampleText) form.append('ref_text', sampleText);
+    const res = await fetch(`${base}/v1/voices`, { method: 'POST', body: form, headers: localVoiceHeaders(), signal: AbortSignal.timeout(120000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    saved = true;
+  } catch (err) {
+    console.warn(`Could not save voice on the GPU computer (${err.message}); sending the sample with each line`);
+  }
+
+  const synth = async (text) => {
+    const form = new FormData();
+    form.append('text', text);
+    form.append('language', language);
+    if (saved) {
+      form.append('voice', name);
+    } else {
+      form.append('ref_audio', await fileBlob(sampleFile, 'audio/wav'), path.basename(sampleFile));
+      if (sampleText) form.append('ref_text', sampleText);
+    }
+    const res = await fetch(`${base}/v1/clone`, { method: 'POST', body: form, headers: localVoiceHeaders(), signal: AbortSignal.timeout(180000) });
+    if (!res.ok) throw new Error(`Voice server error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return Buffer.from(await res.arrayBuffer());
+  };
+
+  return {
+    description: `${status.active} on the GPU computer${status.gpu ? ` (${status.gpu})` : ''}`,
+    async speak(text, outBase) {
+      const outFile = `${outBase}.wav`;
+      let lastHeard = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const buf = await synth(text);
+        if (buf.length < 500) throw new Error('Voice server returned empty audio');
+        fs.writeFileSync(outFile, buf);
+        const check = await saysExactly(buf, text).catch(() => ({ ok: true }));
+        if (check.ok) return outFile;
+        lastHeard = check.heard;
+        console.warn(`Cloned voice said "${check.heard.slice(0, 160)}" instead of the line — regenerating (${attempt}/3)`);
+      }
+      throw new Error(`The cloned voice did not read the line cleanly (heard "${lastHeard.slice(0, 120)}")`);
+    },
+    async close() {
+      if (saved) {
+        await fetch(`${base}/v1/voices/${encodeURIComponent(name)}`, { method: 'DELETE', headers: localVoiceHeaders(), signal: AbortSignal.timeout(15000) }).catch(() => { });
+      }
+    },
+  };
+}
+
 /**
  * Open a cloning session for one speaker. Returns { speak(text, outBase, ctx) → file, close() }.
  * sampleFile: 10–45 s of the host talking alone. sampleText: what they say in it (helps local models).
  */
 export async function openVoice({ provider, sampleFile, sampleText, label }) {
   if (provider === 'local') {
-    const base = process.env.VOICE_CLONE_SERVER.replace(/\/$/, '');
+    const status = await localVoiceStatus();
+    if (status.flavor === 'qwen') return openQwenVoice({ sampleFile, sampleText, label, status });
+    const base = localBase();
     return {
       async speak(text, outBase) {
         const form = new FormData();

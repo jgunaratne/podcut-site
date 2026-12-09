@@ -83,6 +83,80 @@ export function extractSample(inputFile, start, end, outFile) {
   ]).then(() => outFile);
 }
 
+/** Pauses (≥ minSec below noiseDb) in [from, from + dur) of a file, in file time. */
+async function pausesIn(file, from, dur, { noiseDb = -35, minSec = 0.18 } = {}) {
+  const start = Math.max(0, from);
+  const out = await runFfmpeg(['-hide_banner', '-nostats', '-ss', start.toFixed(3), '-t', dur.toFixed(3), '-i', file,
+    '-af', `silencedetect=noise=${noiseDb}dB:d=${minSec}`, '-f', 'null', '-']);
+  const pauses = [];
+  let open = null;
+  for (const line of out.split('\n')) {
+    let m = line.match(/silence_start: (-?[\d.]+)/);
+    if (m) { open = start + Number(m[1]); continue; }
+    m = line.match(/silence_end: ([\d.]+)/);
+    if (m) { pauses.push({ start: open ?? start, end: start + Number(m[1]) }); open = null; }
+  }
+  if (open != null) pauses.push({ start: open, end: start + dur });
+  return pauses;
+}
+
+// Silence added after a generated voice line (covers the smooth fade-out of 0.3 s).
+export const VOICE_TAIL_SEC = 0.4;
+const END_TAIL_SEC = 0.35;   // how far into the pause after the last word a clip ends
+const START_LEAD_SEC = 0.12;
+const MAX_END_SHIFT_SEC = 1.5;   // how far past the transcript's end a clip may run to reach a pause
+const MAX_START_SHIFT_SEC = 0.6; // how far before the transcript's start a clip may begin // how much of the pause before the first word a clip keeps
+
+/**
+ * Transcript timestamps are approximate — often a fraction of a second early at the end of a
+ * line — so a clip cut exactly there clips the last word. Move each clip's end to just inside the
+ * next real pause in the audio, and its start to just before speech begins, never overlapping
+ * the neighbouring clip. Clips with no pause nearby (music, cross-talk) get a small safety margin.
+ */
+export async function snapClipsToPauses(file, clips) {
+  const out = clips.map((c) => ({ ...c }));
+  const tasks = out.map((clip, i) => async () => {
+    // Bounds this clip may not cross: the previous/next clip if it's nearby in the source.
+    // Neighbouring clips from nearby audio split the gap between them at its midpoint.
+    const prev = clips[i - 1];
+    const next = clips[i + 1];
+    const lowBound = prev && prev.end <= clip.start ? (prev.end + clip.start) / 2 : -Infinity;
+    const highBound = next && next.start >= clip.end ? (clip.end + next.start) / 2 : Infinity;
+
+    const [before, after] = await Promise.all([
+      pausesIn(file, clip.start - 1.5, 2.2),
+      pausesIn(file, clip.end - 0.5, 2.6),
+    ]);
+
+    // End: the first pause that reaches past the transcript's end time, within MAX_END_SHIFT_SEC —
+    // speech has stopped by then. Further than that is the next sentence, not a late timestamp.
+    const findEnd = (pauses) => pauses.find((x) => x.end >= clip.end + 0.05 && x.start <= clip.end + MAX_END_SHIFT_SEC);
+    let p = findEnd(after);
+    // Fast talkers barely pause: look again for a shorter, shallower breath.
+    if (!p) p = findEnd(await pausesIn(file, clip.end - 0.5, 2.6, { noiseDb: -28, minSec: 0.1 }));
+    // End inside the pause, a little after speech stops — even if that's before the transcript's
+    // end time, which was late if the pause started first.
+    const end0 = p ? p.start + Math.min(END_TAIL_SEC, (p.end - p.start) * 0.5) : clip.end + 0.45;
+    let end = end0;
+    end = Math.min(end, highBound);
+
+    // Start: the pause just before the first word. Only a pause ending close to the transcript's
+    // start time counts; one further back would pull in the end of the previous sentence.
+    const q = before.find((x) => x.end >= clip.start - MAX_START_SHIFT_SEC && x.start <= clip.start + 0.4);
+    let start = q ? Math.max(q.start, q.end - START_LEAD_SEC) : clip.start - 0.15;
+    // Never start later than the transcript says: a soft first syllable can read as silence.
+    start = Math.max(0, Math.min(start, clip.start), lowBound);
+
+    if (end - start > 1) { clip.start = Number(start.toFixed(3)); clip.end = Number(end.toFixed(3)); }
+  });
+  // A few ffmpeg processes at a time; each reads only a few seconds of audio.
+  let next = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (next < tasks.length) await tasks[next++]().catch(() => { });
+  }));
+  return out;
+}
+
 /**
  * Stitch items into one MP3. Each item is { file, start?, end?, duration? } — an episode clip
  * (file + range) or a whole generated file with its probed duration (a voice transition). Every item is its own
@@ -107,7 +181,13 @@ export function renderCut(inputFile, items, outFile, { smooth = false, comment =
     if (smooth) chain.push('loudnorm=I=-16:TP=-1.5:LRA=11');
     chain.push('aresample=44100', 'aformat=sample_fmts=fltp:channel_layouts=stereo', 'asetpts=PTS-STARTPTS');
     chain.push(`afade=t=in:st=0:d=${fadeIn}`);
-    const dur = it.duration ?? (it.end - it.start);
+    let dur = it.duration ?? (it.end - it.start);
+    if (it.start == null) {
+      // A generated voice line can stop right on its last syllable: add a beat of silence so the
+      // fade-out falls on that, not on the word.
+      chain.push(`apad=pad_dur=${VOICE_TAIL_SEC}`);
+      dur += VOICE_TAIL_SEC;
+    }
     chain.push(`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut}`);
     if (i < list.length - 1) chain.push(`apad=pad_dur=${gap}`);
     return `[${i}:a]${chain.join(',')}[c${i}]`;

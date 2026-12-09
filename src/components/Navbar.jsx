@@ -1,6 +1,5 @@
 import { NavLink } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
-import EngineToggle from './EngineToggle.jsx';
 
 function Navbar() {
   const { theme, toggleTheme } = usePlayer();
@@ -44,7 +43,6 @@ function Navbar() {
           Voices
         </NavLink>
         </div>
-        <EngineToggle compact />
         <button className="nav-link theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
           {theme === 'dark' ? (
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

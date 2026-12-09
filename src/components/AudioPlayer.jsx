@@ -1,6 +1,20 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { usePlayer } from '../App.jsx';
 
+// Circular arrow with the number of seconds inside, like Apple's go-backward / go-forward symbols.
+function SkipIcon({ seconds, forward = false }) {
+  return (
+    <svg className="skip-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <g transform={forward ? 'translate(24 0) scale(-1 1)' : undefined}>
+        <path d="M12 4.5A8.5 8.5 0 1 1 4.64 8.75" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M8.6 4.5L12.6 2.1v4.8z" fill="currentColor" stroke="currentColor" strokeWidth="0.8" strokeLinejoin="round" />
+      </g>
+      <text x="12" y="13" textAnchor="middle" dominantBaseline="central" fontSize="8" fontWeight="650" fill="currentColor"
+        fontFamily="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif">{seconds}</text>
+    </svg>
+  );
+}
+
 function AudioPlayer() {
   const { currentEpisode, podcastMeta, audioRef } = usePlayer();
   const [isPlaying, setIsPlaying] = useState(false);
@@ -96,9 +110,7 @@ function AudioPlayer() {
 
       <div className="player-controls">
         <button className="player-btn" onClick={() => skip(-15)} title="Back 15s">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M1 4v6h6" /><path d="M3.51 15a9 9 0 105.64-8.36L1 10" />
-          </svg>
+          <SkipIcon seconds={15} />
         </button>
         <button className="player-btn play-pause" onClick={togglePlay}>
           {isPlaying ? (
@@ -108,9 +120,7 @@ function AudioPlayer() {
           )}
         </button>
         <button className="player-btn" onClick={() => skip(30)} title="Forward 30s">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 11-5.64-8.36L23 10" />
-          </svg>
+          <SkipIcon seconds={30} forward />
         </button>
       </div>
 

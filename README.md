@@ -101,6 +101,9 @@ cut still completes without spoken bridges.
 
 Voices come from either:
 
+- **A Qwen3-TTS service** — set `VOICE_CLONE_SERVER=http://<gpu-computer>:8000` to use a running service
+  with `/health`, `/v1/voices` and `/v1/clone`. PodCut detects it automatically, saves the main speaker's voice
+  for the length of each cut (then deletes it), and checks every line by ear before using it.
 - **Your own machine** — set `VOICE_CLONE_SERVER=http://<gpu-computer>:8002` and `VOICE_SERVER_TOKEN` in
   `.env`, then run `voice-server/deploy.sh user@<gpu-computer>` from the PodCut machine: it copies the server
   over, installs Chatterbox, and runs it as a systemd user service. Or run `voice-server/start.sh` there by

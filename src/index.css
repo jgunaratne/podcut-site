@@ -257,8 +257,15 @@ button { font-family: inherit; }
 .engine-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
 .engine-dot.online { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent); }
 .engine-dot.offline { background: var(--warning); }
-.engine-toggle.compact .engine-seg { padding: 0 10px; }
 .engine-note { font-size: 13px; color: var(--text-secondary); }
+.engine-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.engine-label { font-size: 14px; font-weight: 500; color: var(--text-primary); min-width: 120px; }
+.engine-card .engine-toggle + .engine-toggle { margin-top: 10px; }
+.engine-card .engine-toggle { margin-top: 6px; }
+.episode-engine { margin-top: 14px; }
+.episode-engine .engine-label { min-width: 0; color: var(--text-secondary); font-weight: 400; }
+.cut-engine { margin: 4px 0 14px; }
+.cut-engine .engine-label { min-width: 0; color: var(--text-secondary); font-weight: 400; }
 
 /* ── Typography helpers ── */
 .search-hero, .favorites-header { margin-bottom: 24px; }
@@ -1123,6 +1130,7 @@ button { font-family: inherit; }
 .player-btn:hover { background: var(--bg-input); }
 .player-btn:active { transform: scale(0.9); }
 .player-btn.play-pause { width: 40px; height: 40px; }
+.player-btn .skip-icon { width: 26px; height: 26px; overflow: visible; }
 .player-btn.play-pause svg { width: 24px; height: 24px; }
 
 .player-progress-wrapper { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -1397,9 +1405,6 @@ button { font-family: inherit; }
 @media (max-width: 480px) {
   .nav-segments .nav-link svg { display: none; }
   .nav-link { padding: 0 8px; }
-  .engine-toggle.compact .engine-seg { padding: 0 7px; }
-  .navbar-brand { display: none; } /* Discover goes to the same place */
-  .navbar { justify-content: flex-end; }
   .podcast-grid { grid-template-columns: repeat(2, 1fr); }
   .episode-item { flex-wrap: wrap; }
   .episode-actions { width: 100%; padding-left: 52px; }

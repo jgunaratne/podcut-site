@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import db from '../db.js';
 import { buildIndexedTranscript, fitRanges, clipsDuration, extendClips, formatTime } from '../lib/cutPlanner.js';
-import { downloadAudio, renderCut, probeDuration, extractSample, SMOOTH_GAP_SEC } from '../lib/audio.js';
+import { downloadAudio, renderCut, snapClipsToPauses, VOICE_TAIL_SEC, probeDuration, extractSample, SMOOTH_GAP_SEC } from '../lib/audio.js';
 import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
 import { openVoice, resolveVoice } from '../lib/voice.js';
 import os from 'os';
@@ -244,7 +244,7 @@ Return their name as mainSpeaker ("" if never stated) and any other ways they ar
 (first name, nickname, "the host") in otherNamesForMainSpeaker.
 
 TASK 2 — voice samples. The transition lines will be read in the MAIN SPEAKER's cloned voice. Give up to
-three candidate runs of transcript lines, best first, each 12–40 seconds long, where ONLY the main speaker
+three candidate runs of transcript lines, best first, each 8–15 seconds long, where ONLY the main speaker
 is talking — clearly, in a normal speaking voice, with no music, ads, laughter, other voices or cross-talk.
 Prefer runs from the body of the episode over the cold open. Return startSegment and endSegment
 (inclusive line numbers) for each.
@@ -276,13 +276,14 @@ ${buildIndexedTranscript(segments)}`;
     input: prompt, schema: TRANSITION_SCHEMA, config: { temperature: 0.4 },
   });
 
-  // Clamp each candidate voice sample to 8–45 s of real segments.
+  // Clamp each candidate voice sample to 6–15 s of real segments.
   const last = segments.length - 1;
   const samples = (plan.voiceSamples || []).slice(0, 3).map((v) => {
     let a = Math.max(0, Math.min(last, Number(v?.startSegment) || 0));
     let b = Math.max(a, Math.min(last, Number(v?.endSegment) || a));
-    while (b > a && segments[b].end - segments[a].start > 45) b--;
-    while (b < last && segments[b].end - segments[a].start < 8) b++;
+    // Voice cloners work best on 3–15 s of clean speech; whole lines keep the reference text exact.
+    while (b > a && segments[b].end - segments[a].start > 15) b--;
+    while (b < last && segments[b].end - segments[a].start < 6 && segments[b + 1].end - segments[a].start <= 15) b++;
     return { start: segments[a].start, end: segments[b].end, text: textOf(segments, a, b) };
   });
   if (!samples.length) throw new Error('Gemini did not pick a voice sample');
@@ -490,9 +491,12 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
     if (smooth) {
       // Spend whatever the transitions didn't use of the reserved time on more of the episode.
       const used = clips.reduce((sum, c) => sum + (c.end - c.start), 0) + (clips.length - 1) * gap
-        + [...bridges.values()].reduce((sum, b) => sum + b.duration + gap, 0);
+        + [...bridges.values()].reduce((sum, b) => sum + b.duration + VOICE_TAIL_SEC + gap, 0);
       if (used < targetSec) clips = extendClips(segments, clips, targetSec - used);
     }
+
+    // End every clip in a real pause, not on the transcript's (often early) timestamp.
+    clips = await snapClipsToPauses(episodeFile, clips);
 
     // Assemble the timeline: clips with any bridges in front of them.
     const items = [];
@@ -502,8 +506,10 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
       const bridge = bridges.get(i);
       if (bridge) {
         items.push({ file: bridge.file, duration: bridge.duration });
-        timeline.push({ type: 'bridge', text: bridge.text, outStart: Number(t.toFixed(2)), duration: bridge.duration });
-        t += bridge.duration + gap;
+        // renderCut adds VOICE_TAIL_SEC of silence after each generated line.
+        const heard = bridge.duration + VOICE_TAIL_SEC;
+        timeline.push({ type: 'bridge', text: bridge.text, outStart: Number(t.toFixed(2)), duration: heard });
+        t += heard + gap;
       }
       items.push({ file: episodeFile, start: clip.start, end: clip.end });
       timeline.push({ ...clip, type: 'clip', outStart: Number(t.toFixed(2)) });

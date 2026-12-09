@@ -9,7 +9,7 @@ const DEFAULT_RATE = {
   'cut:downloading': 0.03,      // per episode minute
   'cut:transitions': 0.63,      // per episode minute
   'cut:voice:gemini': 9,        // per spoken line (design voice + TTS + listen-back)
-  'cut:voice:local': 12,        // per spoken line on the GPU computer
+  'cut:voice:local': 8,         // per spoken line on the GPU computer (synthesis + listen-back)
   'cut:voice:elevenlabs': 6,    // per spoken line
   'cut:rendering': 2.2,         // per minute of finished cut
   'cut:rendering:smooth': 3.5,  // loudness levelling costs more
