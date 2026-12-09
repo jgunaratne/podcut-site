@@ -76,8 +76,12 @@ separately, so the same person can be "Speaker 1" in one part and named in anoth
 `deploy/` has a systemd unit, an mDNS alias and an nginx vhost that serve the built app at
 `http://podcut.local`. Run `npm run build`, then `sudo deploy/install.sh`.
 
-`sudo deploy/install-public.sh` also serves it on port 8087 (`http://your-hostname.example.com:8087` once the
-router forwards TCP 8087 to this host). Set `AUTH_PASSWORD` in `.env` first.
+The service runs as the user who ran `sudo`, from this checkout, on port 3007; override with
+`PODCUT_USER` / `PODCUT_PORT` (use `sudo -E` so they pass through).
+
+`sudo deploy/install-public.sh` also serves it on port 8087, reachable from outside once your router forwards
+TCP 8087 to this host. Set `PODCUT_PUBLIC_HOST` to your hostname if you want nginx to match it, and set
+`AUTH_PASSWORD` in `.env` first.
 
 ### How smart cuts work
 

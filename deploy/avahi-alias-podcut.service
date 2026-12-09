@@ -5,7 +5,7 @@ After=avahi-daemon.service network-online.target
 
 [Service]
 Type=simple
-ExecStart=/srv/podcut-site/deploy/avahi-alias-podcut.sh
+ExecStart=@DIR@/deploy/avahi-alias-podcut.sh
 Restart=always
 # A DHCP lease change moves the address; restarting re-resolves it.
 RestartSec=10

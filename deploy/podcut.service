@@ -5,22 +5,21 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=youruser
-WorkingDirectory=/srv/podcut-site
+User=@USER@
+WorkingDirectory=@DIR@
 
 # Loopback only: nginx (podcut.local) is the only thing that should reach it.
-# Port 3007.
-#
+# The port comes from PODCUT_PORT when install.sh runs (default 3007).
 # Set here rather than in .env so a PORT line there can't collide; systemd
 # Environment= wins because dotenv does not override existing variables.
 Environment=HOST=127.0.0.1
-Environment=PORT=3007
+Environment=PORT=@PORT@
 Environment=NODE_ENV=production
-Environment=HOME=/home/youruser
+Environment=HOME=@HOME@
 
 # node directly (not npm) so systemd's stop/restart signals reach the server.
 # Serves the API and the built frontend in dist/ (run `npm run build` first).
-ExecStart=/usr/bin/node server/index.js
+ExecStart=@NODE@ server/index.js
 Restart=on-failure
 RestartSec=5
 

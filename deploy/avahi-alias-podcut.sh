@@ -1,6 +1,6 @@
 #!/bin/sh
-# Publish podcut.local as an mDNS A record for this host (same approach as
-# other.local). The address is resolved at start, since it is DHCP-assigned.
+# Publish podcut.local as an mDNS A record for this host.
+# The address is resolved at start, since it is usually DHCP-assigned.
 set -eu
 
 IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')"
