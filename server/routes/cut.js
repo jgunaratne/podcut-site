@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { VertexAI } from '@google-cloud/vertexai';
+import { MODELS, generateJSON } from '../lib/gemini.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -17,67 +17,51 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CUTS_DIR = path.join(__dirname, '..', 'data', 'cuts');
 fs.mkdirSync(CUTS_DIR, { recursive: true });
 
-const CUT_MODEL = process.env.VERTEX_CUT_MODEL || 'gemini-4-hydrogen';
-const vertexAI = new VertexAI({
-  project: process.env.VERTEX_PROJECT,
-  location: process.env.VERTEX_CUT_LOCATION || process.env.VERTEX_LOCATION,
-});
-const model = vertexAI.getGenerativeModel({
-  model: CUT_MODEL,
-  generationConfig: {
-    temperature: 0.3,
-    responseMimeType: 'application/json',
-    responseSchema: {
-      type: 'OBJECT',
-      properties: {
-        overview: { type: 'STRING' },
-        sections: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: {
-              startSegment: { type: 'INTEGER' },
-              endSegment: { type: 'INTEGER' },
-              priority: { type: 'INTEGER' },
-              title: { type: 'STRING' },
-              reason: { type: 'STRING' },
-            },
-            required: ['startSegment', 'endSegment', 'priority', 'title'],
-          },
-        },
-      },
-      required: ['sections'],
-    },
-  },
-});
+const CUT_MODEL = MODELS.cut;
+const CUT_LOCATION = process.env.VERTEX_CUT_LOCATION || process.env.VERTEX_LOCATION;
 
-const transitionModel = vertexAI.getGenerativeModel({
-  model: CUT_MODEL,
-  generationConfig: {
-    temperature: 0.4,
-    responseMimeType: 'application/json',
-    responseSchema: {
-      type: 'OBJECT',
-      properties: {
-        speakerName: { type: 'STRING' },
-        voiceSample: {
-          type: 'OBJECT',
-          properties: { startSegment: { type: 'INTEGER' }, endSegment: { type: 'INTEGER' } },
-          required: ['startSegment', 'endSegment'],
+const PLAN_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    overview: { type: 'STRING' },
+    sections: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          startSegment: { type: 'INTEGER' },
+          endSegment: { type: 'INTEGER' },
+          priority: { type: 'INTEGER' },
+          title: { type: 'STRING' },
+          reason: { type: 'STRING' },
         },
-        transitions: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: { before: { type: 'INTEGER' }, text: { type: 'STRING' } },
-            required: ['before', 'text'],
-          },
-        },
+        required: ['startSegment', 'endSegment', 'priority', 'title'],
       },
-      required: ['voiceSample', 'transitions'],
     },
   },
-});
+  required: ['sections'],
+};
+
+const TRANSITION_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    speakerName: { type: 'STRING' },
+    voiceSample: {
+      type: 'OBJECT',
+      properties: { startSegment: { type: 'INTEGER' }, endSegment: { type: 'INTEGER' } },
+      required: ['startSegment', 'endSegment'],
+    },
+    transitions: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { before: { type: 'INTEGER' }, text: { type: 'STRING' } },
+        required: ['before', 'text'],
+      },
+    },
+  },
+  required: ['voiceSample', 'transitions'],
+};
 
 const MIN_MINUTES = 1;
 const MAX_MINUTES = 600;
@@ -137,14 +121,10 @@ HOW TO EDIT:
 TRANSCRIPT (each line is "[line] [start–end] text"):
 ${transcript}`;
 
-  const result = await model.generateContent(prompt);
-  const text = result.response?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-  let plan;
-  try {
-    plan = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-  } catch {
-    throw new Error('Gemini returned an edit plan that was not valid JSON');
-  }
+  const plan = await generateJSON({
+    model: CUT_MODEL, location: CUT_LOCATION, label: 'cut plan',
+    input: prompt, schema: PLAN_SCHEMA, config: { temperature: 0.3 },
+  });
   // Leave room for spoken transitions so the finished file still lands near the target.
   const clips = fitRanges(segments, plan.sections, targetSec * (reserve ? 0.94 : 1));
   return { clips, overview: plan.overview || '' };
@@ -195,9 +175,10 @@ ${joins}
 FULL TRANSCRIPT (each line is "[line] [start–end] text"):
 ${buildIndexedTranscript(segments)}`;
 
-  const result = await transitionModel.generateContent(prompt);
-  const text = result.response?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-  const plan = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  const plan = await generateJSON({
+    model: CUT_MODEL, location: CUT_LOCATION, label: 'cut transitions',
+    input: prompt, schema: TRANSITION_SCHEMA, config: { temperature: 0.4 },
+  });
 
   // Clamp the voice sample to 8–45 s of real segments.
   const last = segments.length - 1;
@@ -258,7 +239,7 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
           } finally {
             await voice.close();
           }
-          console.log(`[cut ${cutId}] ${bridges.size} voice transitions via ${provider}`);
+          console.log(`[cut ${cutId}] ${bridges.size} voice transitions via ${voice.description || provider}`);
         }
       } catch (err) {
         console.error(`[cut ${cutId}] Transitions skipped:`, err.message);
@@ -324,6 +305,8 @@ cutRouter.get('/cut/options', async (req, res) => {
       : 'No local voice model is active';
   } else if (provider === 'elevenlabs') {
     detail = 'ElevenLabs';
+  } else if (provider === 'gemini') {
+    detail = 'Gemini (a similar-sounding designed voice, not a clone)';
   }
   res.json({ smoothTransitions: { available, provider, detail } });
 });
@@ -333,7 +316,7 @@ cutRouter.post('/cut', (req, res) => {
   const { episodeId, audioUrl, episodeTitle, preferences = '', force = false } = req.body || {};
   const smooth = !!req.body?.smooth;
   if (smooth && !voiceProvider()) {
-    return res.status(400).json({ error: 'Smooth transitions need a voice provider: set VOICE_CLONE_SERVER or ELEVENLABS_API_KEY', code: 'no_voice' });
+    return res.status(400).json({ error: 'Smooth transitions need a voice provider: set GEMINI_API_KEY, VOICE_CLONE_SERVER or ELEVENLABS_API_KEY', code: 'no_voice' });
   }
   const minutes = Number(req.body?.targetMinutes);
   if (!episodeId || !audioUrl) return res.status(400).json({ error: 'episodeId and audioUrl required' });

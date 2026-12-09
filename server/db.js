@@ -52,6 +52,18 @@ try {
   db.exec("ALTER TABLE transcriptions ADD COLUMN error TEXT");
 }
 
+// Migration: progress text while transcribing, and which engine produced the transcript
+for (const col of ['stage', 'engine']) {
+  try {
+    db.prepare(`SELECT ${col} FROM transcriptions LIMIT 1`).get();
+  } catch {
+    db.exec(`ALTER TABLE transcriptions ADD COLUMN ${col} TEXT`);
+  }
+}
+
+// Transcription jobs run in-process too; a restart orphans any that were running.
+db.prepare(`UPDATE transcriptions SET status = 'failed', error = 'Interrupted by server restart' WHERE status = 'processing'`).run();
+
 // Smart cuts: Gemini-edited, shorter versions of an episode
 db.exec(`
   CREATE TABLE IF NOT EXISTS cuts (

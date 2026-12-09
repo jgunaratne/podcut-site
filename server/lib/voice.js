@@ -2,9 +2,12 @@
 // Providers:
 //   local      — a voice-clone server on your own machine (see voice-server/), VOICE_CLONE_SERVER
 //   elevenlabs — ElevenLabs Instant Voice Cloning, ELEVENLABS_API_KEY
-// TRANSITION_VOICE picks one explicitly; "auto" (default) prefers local, then ElevenLabs.
+//   gemini     — no cloning: Gemini listens to the host and designs a similar-sounding
+//                synthetic voice (GEMINI_API_KEY), or picks the closest stock voice.
+// TRANSITION_VOICE picks one explicitly; "auto" (default) prefers local, then ElevenLabs, then Gemini.
 import fs from 'fs';
 import path from 'path';
+import { MODELS, gemini, geminiConfigured, geminiMode, generateJSON, withRetry } from './gemini.js';
 
 const ELEVEN_BASE = process.env.ELEVENLABS_BASE_URL || 'https://api.elevenlabs.io';
 const ELEVEN_MODEL = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
@@ -30,10 +33,123 @@ export function voiceProvider() {
   const pref = (process.env.TRANSITION_VOICE || 'auto').toLowerCase();
   const local = !!process.env.VOICE_CLONE_SERVER;
   const eleven = !!process.env.ELEVENLABS_API_KEY;
+  const gem = geminiConfigured();
   if (pref === 'local') return local ? 'local' : null;
   if (pref === 'elevenlabs') return eleven ? 'elevenlabs' : null;
+  if (pref === 'gemini') return gem ? 'gemini' : null;
   if (pref === 'off' || pref === 'none') return null;
-  return local ? 'local' : eleven ? 'elevenlabs' : null;
+  return local ? 'local' : eleven ? 'elevenlabs' : gem ? 'gemini' : null;
+}
+
+// Gemini's stock TTS voices, with Google's one-word character and (approximate) presentation.
+const STOCK_VOICES = {
+  Zephyr: 'bright, female', Puck: 'upbeat, male', Charon: 'informative, male', Kore: 'firm, female',
+  Fenrir: 'excitable, male', Leda: 'youthful, female', Orus: 'firm, male', Aoede: 'breezy, female',
+  Callirrhoe: 'easy-going, female', Autonoe: 'bright, female', Enceladus: 'breathy, male', Iapetus: 'clear, male',
+  Umbriel: 'easy-going, male', Algieba: 'smooth, male', Despina: 'smooth, female', Erinome: 'clear, female',
+  Algenib: 'gravelly, male', Rasalgethi: 'informative, male', Laomedeia: 'upbeat, female', Achernar: 'soft, female',
+  Alnilam: 'firm, male', Schedar: 'even, male', Gacrux: 'mature, female', Pulcherrima: 'forward, female',
+  Achird: 'friendly, male', Zubenelgenubi: 'casual, male', Vindemiatrix: 'gentle, female', Sadachbia: 'lively, male',
+  Sadaltager: 'knowledgeable, male', Sulafat: 'warm, female',
+};
+
+const VOICE_PROFILE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    description: { type: 'STRING' },
+    gender: { type: 'STRING' },
+    accent: { type: 'STRING' },
+    pitch: { type: 'STRING', enum: ['low', 'medium', 'high'] },
+    delivery: { type: 'STRING' },
+    closestStockVoice: { type: 'STRING', enum: Object.keys(STOCK_VOICES) },
+  },
+  required: ['description', 'delivery', 'closestStockVoice'],
+};
+
+/** Wrap raw 16-bit PCM (what older TTS models return) in a WAV header. */
+function pcmToWav(pcm, rate = 24000) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVE', 8);
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+/**
+ * Gemini transition voice. Gemini only clones a voice with a consent recording from its
+ * owner, which a podcast host hasn't given, so this designs a new synthetic voice from a
+ * description of the host's delivery instead: similar, not a copy.
+ */
+async function openGeminiVoice({ sampleFile, label }) {
+  const profile = await generateJSON({
+    model: MODELS.cut,
+    label: 'voice profile',
+    schema: VOICE_PROFILE_SCHEMA,
+    config: { temperature: 0.2 },
+    input: [
+      { inlineData: { mimeType: 'audio/wav', data: fs.readFileSync(sampleFile).toString('base64') } },
+      {
+        text: `This clip is a podcast host talking. We need a synthetic narrator voice with a similar overall
+feel to read short linking lines in an edited version of the show. Describe the voice by its qualities only.
+- description: one or two sentences for a voice designer: perceived age range, pitch, timbre, accent,
+  pace and energy (e.g. "A relaxed man in his 40s with a medium-low, slightly husky voice and a General American accent; unhurried and warm.").
+  Do NOT name or try to identify the speaker, and do not mention any real person.
+- gender: perceived presentation (female, male or neutral). accent: e.g. "American", "British". pitch: low, medium or high.
+- delivery: a short style direction for reading one line in this host's manner (e.g. "relaxed, conversational, moderate pace").
+- closestStockVoice: the most similar of these stock voices: ${Object.entries(STOCK_VOICES).map(([n, d]) => `${n} (${d})`).join(', ')}.`,
+      },
+    ],
+  });
+
+  const ai = gemini();
+  let voiceId = null;
+  if (geminiMode() === 'api-key') {
+    try {
+      const created = await withRetry(() => ai.voices.create({
+        store: true, // prompted voices must be stored; deleted again in close()
+        voice: {
+          type: 'prompted',
+          display_name: `podcut-${label}`.slice(0, 60),
+          ...(profile.gender ? { gender: profile.gender } : {}),
+          ...(profile.accent ? { accent: profile.accent } : {}),
+          ...(profile.pitch ? { pitch: profile.pitch } : {}),
+          prompted: { input: profile.description },
+        },
+      }), { label: 'voice design' });
+      voiceId = created.id;
+    } catch (err) {
+      console.warn(`Gemini voice design failed (${err.message?.slice(0, 200)}) — using stock voice ${profile.closestStockVoice}`);
+    }
+  }
+  const voiceConfig = voiceId
+    ? { voice: voiceId }
+    : { prebuiltVoiceConfig: { voiceName: profile.closestStockVoice || 'Achird' } };
+
+  return {
+    description: voiceId ? `Gemini-designed voice: ${profile.description}` : `Gemini stock voice ${profile.closestStockVoice}`,
+    async speak(text, outBase) {
+      const res = await withRetry(() => ai.models.generateContent({
+        model: MODELS.tts,
+        contents: [{ role: 'user', parts: [{ text: `Say in a ${profile.delivery || 'relaxed, conversational'} podcast-host tone: ${text}` }] }],
+        config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig } },
+      }), { label: 'tts' });
+      const audio = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
+      if (!audio?.data) throw new Error(`${MODELS.tts} returned no audio`);
+      let buf = Buffer.from(audio.data, 'base64');
+      if (!/wav/i.test(audio.mimeType || '')) {
+        const rate = Number((audio.mimeType || '').match(/rate=(\d+)/)?.[1]) || 24000;
+        buf = pcmToWav(buf, rate);
+      }
+      const outFile = `${outBase}.wav`;
+      fs.writeFileSync(outFile, buf);
+      if (buf.length < 5000) throw new Error('Gemini TTS returned empty audio');
+      return outFile;
+    },
+    async close() {
+      if (voiceId) await ai.voices.delete(voiceId).catch(() => { });
+    },
+  };
 }
 
 async function fileBlob(file, type) {
@@ -107,6 +223,8 @@ export async function openVoice({ provider, sampleFile, sampleText, label }) {
       close,
     };
   }
+
+  if (provider === 'gemini') return openGeminiVoice({ sampleFile, label });
 
   throw new Error('No transition voice provider is configured');
 }

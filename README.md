@@ -6,8 +6,8 @@ The web companion to [Podcut](https://github.com/jgunaratne/podcut): search any 
 
 - **Search** the iTunes podcast directory and browse a show's episodes from its RSS feed.
 - **Play** episodes in the browser.
-- **Transcribe** an episode through a separate GPU transcription server (`GPU_SERVER`, `POST /api/transcribe`), with timestamped segments cached in SQLite.
-- **Summarize** a transcript with Gemini on Vertex AI.
+- **Transcribe** an episode with timestamped segments cached in SQLite — on your own GPU transcription server (`GPU_SERVER`) when it is reachable, otherwise by sending the audio straight to Gemini 4 Hydrogen. No GPU required.
+- **Summarize** a transcript with Gemini.
 - **Smart Cut** an episode down to 5, 10, 15, 20, 30, 45 or 60 minutes (or any custom length). Tell it what you care about and Gemini 4 Hydrogen picks the most relevant sections from the timestamped transcript; the server stitches them into a new MP3 with ffmpeg, with chapter markers that link back to the original timestamps. Your length and interests are remembered for the next cut.
 - **Favorites** for quick access to the shows you follow.
 
@@ -25,21 +25,42 @@ npm run dev            # API on :3001, Vite dev server alongside it
 
 | Variable | Purpose |
 | --- | --- |
-| `VERTEX_PROJECT` | Google Cloud project for Vertex AI |
+| `GEMINI_API_KEY` | Gemini API key ([AI Studio](https://aistudio.google.com/apikey)). The simplest setup; enough for everything |
+| `VERTEX_PROJECT` | Use Vertex AI instead (when `GEMINI_API_KEY` is unset) |
 | `VERTEX_LOCATION` | Vertex AI region (e.g. `us-central1`) |
-| `VERTEX_MODEL` | Summary model (default `gemini-2.5-flash`) |
-| `VERTEX_CUT_MODEL` | Model that plans smart cuts (default `gemini-4-hydrogen`) |
-| `VERTEX_CUT_LOCATION` | Optional region for the cut model, if it differs from `VERTEX_LOCATION` (e.g. `global`) |
+| `VERTEX_CUT_LOCATION` | Optional Vertex region for the cut model (e.g. `global`) |
+| `GEMINI_MODEL` | Summary model (default `gemini-4-hydrogen`; `VERTEX_MODEL` also accepted) |
+| `GEMINI_CUT_MODEL` | Model that plans smart cuts and writes transitions (default `gemini-4-hydrogen`; `VERTEX_CUT_MODEL` also accepted) |
+| `GEMINI_TRANSCRIBE_MODEL` | Model that transcribes audio when there is no GPU server (default `gemini-4-hydrogen`) |
+| `GEMINI_TTS_MODEL` | Speech model for Gemini transition voices (default `gemini-3.8-flash-tts`) |
+| `TRANSCRIBE_ENGINE` | `auto` (default: GPU server if reachable, else Gemini), `gpu` or `gemini` |
+| `GEMINI_CHUNK_SECONDS` | Length of each audio chunk sent to Gemini (default `600`) |
+| `GEMINI_TRANSCRIBE_CONCURRENCY` | Chunks transcribed in parallel (default `3`) |
 | `FFMPEG_PATH` | Optional ffmpeg binary; defaults to the bundled `ffmpeg-static` |
-| `TRANSITION_VOICE` | `auto`, `local`, `elevenlabs` or `off` for smooth-transition voices |
+| `TRANSITION_VOICE` | `auto`, `local`, `elevenlabs`, `gemini` or `off` for smooth-transition voices |
 | `VOICE_CLONE_SERVER` | URL of `voice-server/` running on your machine |
 | `VOICE_SERVER_TOKEN` | Optional shared secret for the voice server |
 | `ELEVENLABS_API_KEY` | Use ElevenLabs voice cloning for transitions |
 | `ELEVENLABS_MODEL` | ElevenLabs TTS model (default `eleven_multilingual_v2`) |
-| `GPU_SERVER` | Base URL of the transcription server |
+| `GPU_SERVER` | Optional base URL of a GPU transcription server |
 | `PORT` | API port (default `3001`) |
+| `HOST` | Interface to bind (default all; the systemd unit uses `127.0.0.1`) |
 
-Authenticate to Vertex AI with `gcloud auth application-default login`.
+With Vertex AI, authenticate with `gcloud auth application-default login` or a service account.
+
+### Transcribing with Gemini
+
+When no GPU server is configured or reachable, the server re-encodes the episode to a small mono MP3,
+splits it into ~10-minute chunks at pauses (so cuts fall between sentences), has Gemini transcribe a few
+chunks at a time with per-segment timestamps and speaker labels, and stitches the results back onto the
+episode timeline. A 105-minute episode takes about three minutes. If a GPU job fails partway in `auto`
+mode, it falls back to Gemini. Speaker labels come from each chunk separately, so the same person can be
+"Speaker 1" in one part and named in another.
+
+### Serving on your network
+
+`deploy/` has a systemd unit, an mDNS alias and an nginx vhost that serve the built app at
+`http://podcut.local`. Run `npm run build`, then `sudo deploy/install.sh`.
 
 ### How smart cuts work
 
@@ -76,7 +97,13 @@ Voices come from either:
 - **ElevenLabs** — set `ELEVENLABS_API_KEY`. Each cut creates a temporary Instant Voice Clone and deletes
   it afterwards.
 
-`TRANSITION_VOICE=auto` (default) uses the local server when configured, otherwise ElevenLabs.
+- **Gemini** (needs no extra setup) — not a clone. Gemini only clones a voice with a consent recording from
+  its owner, so instead Gemini listens to the host sample, describes the voice (age range, pitch, accent,
+  pace), designs a new synthetic voice from that description and reads the bridges with
+  `gemini-3.8-flash-tts`. The designed voice is deleted after each cut. On Vertex, or if voice design
+  fails, it uses the closest stock Gemini voice instead.
+
+`TRANSITION_VOICE=auto` (default) uses the local server when configured, then ElevenLabs, then Gemini.
 Set `VOICE_SERVER_TOKEN` on both sides if the voice server is reachable by other machines on your network.
 
 Only clone voices for your own listening, and don't share audio that puts words in a real person's voice

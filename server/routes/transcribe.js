@@ -5,10 +5,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import db from '../db.js';
+import { geminiConfigured } from '../lib/gemini.js';
+import { transcribeWithGemini } from '../lib/geminiTranscribe.js';
 
 export const transcribeRouter = Router();
 
-const GPU_SERVER = process.env.GPU_SERVER;
+const GPU_SERVER = process.env.GPU_SERVER?.replace(/\/$/, '');
 
 // Map content types to file extensions and MIME types
 const AUDIO_TYPES = {
@@ -21,13 +23,86 @@ const AUDIO_TYPES = {
   'audio/wav': { ext: '.wav', mime: 'audio/wav' },
 };
 
+/** Is the GPU transcription server configured and answering? Any HTTP response counts. */
+export async function gpuAvailable() {
+  if (!GPU_SERVER) return false;
+  try {
+    await fetch(GPU_SERVER, { signal: AbortSignal.timeout(3000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which engine to use. TRANSCRIBE_ENGINE = auto (default) | gpu | gemini.
+ * auto: the GPU server when it is reachable, otherwise Gemini.
+ */
+export async function pickEngine() {
+  const pref = (process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase();
+  if (pref === 'gpu') {
+    if (!GPU_SERVER) throw new Error('TRANSCRIBE_ENGINE=gpu but GPU_SERVER is not set');
+    return 'gpu';
+  }
+  if (pref === 'gemini') {
+    if (!geminiConfigured()) throw new Error('TRANSCRIBE_ENGINE=gemini but GEMINI_API_KEY (or VERTEX_PROJECT) is not set');
+    return 'gemini';
+  }
+  if (await gpuAvailable()) return 'gpu';
+  if (geminiConfigured()) return 'gemini';
+  throw new Error(GPU_SERVER
+    ? `The GPU server at ${GPU_SERVER} is unreachable and Gemini is not configured (set GEMINI_API_KEY)`
+    : 'No transcription engine: set GEMINI_API_KEY (or GPU_SERVER) in .env');
+}
+
+const setStage = (episodeId, stage) =>
+  db.prepare('UPDATE transcriptions SET stage = ? WHERE episode_id = ?').run(stage, episodeId);
+
+async function transcribeOnGpu(tmpFile, audioInfo, ext, episodeId) {
+  // Use openAsBlob (zero-copy) if available, otherwise fall back to readFileSync
+  const fileBlob = fs.openAsBlob
+    ? await fs.openAsBlob(tmpFile, { type: audioInfo.mime })
+    : new Blob([fs.readFileSync(tmpFile)], { type: audioInfo.mime });
+  const form = new FormData();
+  form.append('file', fileBlob, `audio${ext}`);
+
+  console.log(`[${episodeId}] Sending to GPU server...`);
+  setStage(episodeId, 'Transcribing on the GPU server…');
+
+  // 30 minute timeout — GPU transcription can take a while
+  const transcribeResponse = await fetch(`${GPU_SERVER}/api/transcribe`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(30 * 60 * 1000),
+  });
+
+  if (!transcribeResponse.ok) {
+    const errText = await transcribeResponse.text();
+    const err = new Error(`GPU server error: ${transcribeResponse.status} - ${errText}`);
+    err.httpStatus = transcribeResponse.status;
+    throw err;
+  }
+  return { ...(await transcribeResponse.json()), engine: 'gpu' };
+}
+
+function transcribeOnGemini(tmpFile, episodeId) {
+  setStage(episodeId, 'Preparing audio for Gemini…');
+  return transcribeWithGemini(tmpFile, {
+    log: (msg) => console.log(`[${episodeId}] ${msg}`),
+    onProgress: (done, total) => setStage(episodeId, `Transcribing with Gemini — ${done}/${total} parts done`),
+  });
+}
+
 // Background transcription processor — fire and forget
 async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle) {
   let tmpFile = null;
 
   try {
+    const engine = await pickEngine();
+
     // Download audio with User-Agent and timeout
     console.log(`[${episodeId}] Downloading: ${audioUrl}`);
+    setStage(episodeId, 'Downloading episode…');
 
     const dlController = new AbortController();
     const dlTimeout = setTimeout(() => dlController.abort(), 15 * 60 * 1000); // 15 min download timeout
@@ -64,38 +139,27 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
       throw new Error(`Downloaded file too small (${fileSize} bytes) — may not be a valid audio file`);
     }
 
-    // Use openAsBlob (zero-copy) if available, otherwise fall back to readFileSync
-    const fileBlob = fs.openAsBlob
-      ? await fs.openAsBlob(tmpFile, { type: audioInfo.mime })
-      : new Blob([fs.readFileSync(tmpFile)], { type: audioInfo.mime });
-    const form = new FormData();
-    form.append('file', fileBlob, `audio${ext}`);
-
-    console.log(`[${episodeId}] Sending to GPU server...`);
-
-    // 30 minute timeout — GPU transcription can take a while
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30 * 60 * 1000);
-
-    const transcribeResponse = await fetch(`${GPU_SERVER}/api/transcribe`, {
-      method: 'POST',
-      body: form,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeout);
-
-    if (!transcribeResponse.ok) {
-      const errText = await transcribeResponse.text();
-      throw new Error(`GPU server error: ${transcribeResponse.status} - ${errText}`);
+    let result;
+    if (engine === 'gpu') {
+      try {
+        result = await transcribeOnGpu(tmpFile, audioInfo, ext, episodeId);
+      } catch (err) {
+        // In auto mode, a GPU server that dies or times out mid-job hands over to Gemini.
+        const auto = (process.env.TRANSCRIBE_ENGINE || 'auto').toLowerCase() === 'auto';
+        if (!auto || !geminiConfigured() || (err.httpStatus && err.httpStatus < 500)) throw err;
+        console.warn(`[${episodeId}] GPU transcription failed (${err.message}) — falling back to Gemini`);
+        result = await transcribeOnGemini(tmpFile, episodeId);
+      }
+    } else {
+      console.log(`[${episodeId}] No GPU server available — transcribing with Gemini`);
+      result = await transcribeOnGemini(tmpFile, episodeId);
     }
-
-    const result = await transcribeResponse.json();
 
     // Update row to completed with results
     db.prepare(`
       UPDATE transcriptions
-      SET text = ?, segments = ?, language = ?, duration = ?, processing_time = ?, status = 'completed', error = NULL
+      SET text = ?, segments = ?, language = ?, duration = ?, processing_time = ?, engine = ?,
+          status = 'completed', stage = NULL, error = NULL
       WHERE episode_id = ?
     `).run(
       result.text,
@@ -103,15 +167,16 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
       result.language,
       result.duration,
       result.processing_time,
+      result.engine || null,
       episodeId
     );
 
-    console.log(`[${episodeId}] Transcription saved (${result.duration?.toFixed(0)}s audio, ${result.processing_time?.toFixed(1)}s processing)`);
+    console.log(`[${episodeId}] Transcription saved via ${result.engine} (${result.duration?.toFixed(0)}s audio, ${result.processing_time?.toFixed(1)}s processing)`);
   } catch (err) {
     console.error(`[${episodeId}] Transcription error:`, err.message);
     // Update row to failed with error message
     db.prepare(`
-      UPDATE transcriptions SET status = 'failed', error = ? WHERE episode_id = ?
+      UPDATE transcriptions SET status = 'failed', stage = NULL, error = ? WHERE episode_id = ?
     `).run(err.message || 'Transcription failed', episodeId);
   } finally {
     if (tmpFile) {
@@ -165,7 +230,7 @@ transcribeRouter.get('/transcriptions/:episodeId', (req, res) => {
   }
 
   if (row.status === 'processing') {
-    return res.json({ status: 'processing' });
+    return res.json({ status: 'processing', stage: row.stage || null });
   }
 
   if (row.status === 'failed') {
@@ -179,7 +244,17 @@ transcribeRouter.get('/transcriptions/:episodeId', (req, res) => {
     language: row.language,
     duration: row.duration,
     processing_time: row.processing_time,
+    engine: row.engine || null,
   });
+});
+
+// Which engine a new transcription would use right now (for the UI).
+transcribeRouter.get('/transcribe/engine', async (req, res) => {
+  try {
+    res.json({ engine: await pickEngine() });
+  } catch (err) {
+    res.json({ engine: null, error: err.message });
+  }
 });
 
 transcribeRouter.delete('/transcriptions/:episodeId', (req, res) => {

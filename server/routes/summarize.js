@@ -1,15 +1,8 @@
 import { Router } from 'express';
-import { VertexAI } from '@google-cloud/vertexai';
+import { MODELS, generateText } from '../lib/gemini.js';
 import db from '../db.js';
 
 export const summarizeRouter = Router();
-
-const PROJECT_ID = process.env.VERTEX_PROJECT;
-const LOCATION = process.env.VERTEX_LOCATION;
-const MODEL = process.env.VERTEX_MODEL || 'gemini-2.5-flash';
-
-const vertexAI = new VertexAI({ project: PROJECT_ID, location: LOCATION });
-const model = vertexAI.getGenerativeModel({ model: MODEL });
 
 const formatTime = (seconds) => {
   const m = Math.floor(seconds / 60);
@@ -57,9 +50,7 @@ ${transcript.slice(0, 100000)}`;
 
     console.log(`Summarizing episode ${episodeId} (${transcript.length} chars)...`);
 
-    const result = await model.generateContent(prompt);
-    const response = result.response;
-    const summary = response.candidates[0].content.parts[0].text;
+    const summary = await generateText({ model: MODELS.summary, input: prompt, label: 'summary' });
 
     // Cache the summary in the database
     db.prepare('UPDATE transcriptions SET summary = ? WHERE episode_id = ?').run(summary, episodeId);

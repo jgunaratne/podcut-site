@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePlayer } from '../App.jsx';
 
 function TranscriptionPanel({ transcription, loading, onClose, episode, podcast, onRefreshTranscription }) {
@@ -7,6 +7,22 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
   const [summary, setSummary] = useState(null);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState(null);
+
+  // While a job runs, show what the server is doing (GPU vs Gemini, parts done).
+  const [stage, setStage] = useState(null);
+  useEffect(() => {
+    if (!loading || !episode?.id) { setStage(null); return undefined; }
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/transcriptions/${episode.id}`);
+        if (res.ok && alive) setStage((await res.json()).stage || null);
+      } catch { /* keep the last stage */ }
+    };
+    poll();
+    const timer = setInterval(poll, 4000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [loading, episode?.id]);
 
   const handleSeek = (time) => {
     seekTo(time, episode, podcast);
@@ -130,8 +146,10 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           <span className="meta">This may take a few minutes for long episodes</span>
         </div>
         <div className="transcription-content" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-          <p>Your audio is being processed by the GPU transcription server.</p>
-          <p style={{ marginTop: '8px', fontSize: '12px' }}>Jobs are queued and processed one at a time.</p>
+          <p>{stage || 'Starting transcription…'}</p>
+          <p style={{ marginTop: '8px', fontSize: '12px' }}>
+            Uses the GPU server when it is available, otherwise Gemini transcribes the audio directly.
+          </p>
         </div>
       </div>
     );

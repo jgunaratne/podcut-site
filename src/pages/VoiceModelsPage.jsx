@@ -77,7 +77,8 @@ function VoiceModelsPage() {
         <p className="voice-page-intro">
           Smart Cut can add short spoken transitions between clips, read in a clone of the host's voice.
           Install one or more open models on your own machine and pick the one to use, or set an
-          ElevenLabs API key on the server instead.
+          ElevenLabs API key on the server instead. With neither, Gemini reads the transitions in a
+          similar-sounding designed voice (not a clone).
         </p>
 
         {error && <div className="voice-error">{error}</div>}
@@ -93,7 +94,9 @@ function VoiceModelsPage() {
             <p>
               {data.provider === 'elevenlabs'
                 ? 'ElevenLabs is configured, so smooth transitions already work without a local model.'
-                : 'Or set ELEVENLABS_API_KEY to use ElevenLabs voice cloning instead.'}
+                : data.provider === 'gemini'
+                  ? 'Until then, smooth transitions use a Gemini-designed voice that resembles the host. Or set ELEVENLABS_API_KEY for ElevenLabs voice cloning.'
+                  : 'Or set ELEVENLABS_API_KEY to use ElevenLabs voice cloning instead.'}
             </p>
           </div>
         )}
