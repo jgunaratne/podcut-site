@@ -7,6 +7,7 @@ import path from 'path';
 import db from '../db.js';
 import { geminiConfigured } from '../lib/gemini.js';
 import { transcribeWithGemini } from '../lib/geminiTranscribe.js';
+import { headerDuration } from '../lib/audio.js';
 
 export const transcribeRouter = Router();
 
@@ -58,6 +59,70 @@ export async function pickEngine() {
 const setStage = (episodeId, stage) =>
   db.prepare('UPDATE transcriptions SET stage = ? WHERE episode_id = ?').run(stage, episodeId);
 
+// Live progress for the UI, kept in memory (it changes every few seconds) and mirrored to
+// the stage column so the text survives a page reload.
+const progress = new Map(); // episodeId → { phase, startedAt, phaseStartedAt, ... }
+
+function setProgress(episodeId, patch, stage) {
+  const prev = progress.get(episodeId) || { startedAt: Date.now() };
+  const next = { ...prev, ...patch };
+  if (patch.phase && patch.phase !== prev.phase) next.phaseStartedAt = Date.now();
+  progress.set(episodeId, next);
+  if (stage !== undefined) setStage(episodeId, stage);
+}
+
+/** Median seconds of processing per second of audio for an engine, from past jobs. */
+function historicalRatio(engineLike) {
+  const rows = db.prepare(`
+    SELECT processing_time / duration AS r FROM transcriptions
+    WHERE status = 'completed' AND engine LIKE ? AND duration > 60 AND processing_time > 0
+    ORDER BY id DESC LIMIT 10
+  `).all(engineLike).map((x) => x.r).sort((a, b) => a - b);
+  return rows.length ? rows[Math.floor(rows.length / 2)] : null;
+}
+
+const GEMINI_DEFAULT_RATIO = 0.013; // ~80 s for a 105-minute episode with 6 parallel chunks
+
+/** Elapsed time, estimated time left and a 0–1 fraction for a running job. */
+function progressView(episodeId) {
+  const p = progress.get(episodeId);
+  if (!p) return null;
+  const now = Date.now();
+  const elapsedSec = (now - p.startedAt) / 1000;
+  const inPhase = (now - (p.phaseStartedAt || p.startedAt)) / 1000;
+  let etaSec = null;
+
+  if (p.phase === 'gemini' && p.total) {
+    const remaining = Math.max(0, p.total - p.done);
+    // Before any chunk finishes, go by past jobs; after, by how fast chunks are coming back.
+    const prior = p.audioSec ? Math.max(0, (historicalRatio('gemini%') ?? GEMINI_DEFAULT_RATIO) * p.audioSec - inPhase) : null;
+    const measured = p.avgChunkSec ? (remaining / (p.concurrency || 1)) * p.avgChunkSec : null;
+    if (measured != null && prior != null) {
+      const w = Math.min(1, p.done / Math.min(3, p.total)); // trust measurements after ~3 chunks
+      etaSec = w * measured + (1 - w) * prior;
+    } else {
+      etaSec = measured ?? prior;
+    }
+    if (remaining === 0) etaSec = 0;
+  } else if (p.phase === 'gpu' && p.audioSec) {
+    const ratio = historicalRatio('gpu');
+    if (ratio) etaSec = Math.max(0, ratio * p.audioSec - inPhase);
+  }
+
+  let fraction = null;
+  if (etaSec != null) fraction = elapsedSec / (elapsedSec + etaSec);
+  else if (p.phase === 'gemini' && p.total) fraction = p.done / p.total;
+
+  return {
+    phase: p.phase,
+    elapsedSec: Math.round(elapsedSec),
+    etaSec: etaSec == null ? null : Math.round(etaSec),
+    fraction: fraction == null ? null : Math.min(0.99, Math.max(0, fraction)),
+    done: p.done ?? null,
+    total: p.total ?? null,
+  };
+}
+
 async function transcribeOnGpu(tmpFile, audioInfo, ext, episodeId) {
   // Use openAsBlob (zero-copy) if available, otherwise fall back to readFileSync
   const fileBlob = fs.openAsBlob
@@ -67,7 +132,7 @@ async function transcribeOnGpu(tmpFile, audioInfo, ext, episodeId) {
   form.append('file', fileBlob, `audio${ext}`);
 
   console.log(`[${episodeId}] Sending to GPU server...`);
-  setStage(episodeId, 'Transcribing on the GPU server…');
+  setProgress(episodeId, { phase: 'gpu' }, 'Transcribing on the GPU server…');
 
   // 30 minute timeout — GPU transcription can take a while
   const transcribeResponse = await fetch(`${GPU_SERVER}/api/transcribe`, {
@@ -86,10 +151,14 @@ async function transcribeOnGpu(tmpFile, audioInfo, ext, episodeId) {
 }
 
 function transcribeOnGemini(tmpFile, episodeId) {
-  setStage(episodeId, 'Preparing audio for Gemini…');
+  setProgress(episodeId, { phase: 'gemini', done: 0, total: null }, 'Sending audio to Gemini…');
   return transcribeWithGemini(tmpFile, {
     log: (msg) => console.log(`[${episodeId}] ${msg}`),
-    onProgress: (done, total) => setStage(episodeId, `Transcribing with Gemini — ${done}/${total} parts done`),
+    onProgress: ({ done, total, totalKnown, audioSec, concurrency, avgChunkSec }) => {
+      const prev = progress.get(episodeId);
+      setProgress(episodeId, { done, total, audioSec: audioSec ?? prev?.audioSec, concurrency, avgChunkSec },
+        total ? `Transcribing with Gemini — ${done}/${totalKnown ? '' : '~'}${total} parts done` : undefined);
+    },
   });
 }
 
@@ -98,11 +167,12 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
   let tmpFile = null;
 
   try {
+    setProgress(episodeId, { phase: 'download', startedAt: Date.now() }, 'Finding a transcription engine…');
     const engine = await pickEngine();
 
     // Download audio with User-Agent and timeout
     console.log(`[${episodeId}] Downloading: ${audioUrl}`);
-    setStage(episodeId, 'Downloading episode…');
+    setProgress(episodeId, { phase: 'download' }, 'Downloading episode…');
 
     const dlController = new AbortController();
     const dlTimeout = setTimeout(() => dlController.abort(), 15 * 60 * 1000); // 15 min download timeout
@@ -137,6 +207,12 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
 
     if (fileSize < 1000) {
       throw new Error(`Downloaded file too small (${fileSize} bytes) — may not be a valid audio file`);
+    }
+
+    // Length for the GPU time estimate (Gemini reports its own once decoding starts).
+    if (engine === 'gpu') {
+      const seconds = await headerDuration(tmpFile);
+      if (seconds) setProgress(episodeId, { audioSec: seconds });
     }
 
     let result;
@@ -179,6 +255,7 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
       UPDATE transcriptions SET status = 'failed', stage = NULL, error = ? WHERE episode_id = ?
     `).run(err.message || 'Transcription failed', episodeId);
   } finally {
+    progress.delete(episodeId);
     if (tmpFile) {
       try { fs.unlinkSync(tmpFile); } catch { }
     }
@@ -230,7 +307,7 @@ transcribeRouter.get('/transcriptions/:episodeId', (req, res) => {
   }
 
   if (row.status === 'processing') {
-    return res.json({ status: 'processing', stage: row.stage || null });
+    return res.json({ status: 'processing', stage: row.stage || null, progress: progressView(req.params.episodeId) });
   }
 
   if (row.status === 'failed') {

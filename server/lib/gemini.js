@@ -15,6 +15,8 @@ export const MODELS = {
   cut: process.env.GEMINI_CUT_MODEL || process.env.VERTEX_CUT_MODEL || 'gemini-4-hydrogen',
   transcribe: process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-4-hydrogen',
   tts: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts',
+  // Quick listen-back that checks each generated transition says exactly its line.
+  check: process.env.GEMINI_CHECK_MODEL || 'gemini-3.5-flash',
 };
 
 export const geminiMode = () =>

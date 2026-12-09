@@ -34,8 +34,10 @@ npm run dev            # API on :3001, Vite dev server alongside it
 | `GEMINI_TRANSCRIBE_MODEL` | Model that transcribes audio when there is no GPU server (default `gemini-4-hydrogen`) |
 | `GEMINI_TTS_MODEL` | Speech model for Gemini transition voices (default `gemini-3.8-flash-tts`) |
 | `TRANSCRIBE_ENGINE` | `auto` (default: GPU server if reachable, else Gemini), `gpu` or `gemini` |
-| `GEMINI_CHUNK_SECONDS` | Length of each audio chunk sent to Gemini (default `600`) |
-| `GEMINI_TRANSCRIBE_CONCURRENCY` | Chunks transcribed in parallel (default `3`) |
+| `GEMINI_CHUNK_SECONDS` | Length of each audio chunk sent to Gemini (default `300`) |
+| `GEMINI_TRANSCRIBE_CONCURRENCY` | Chunks transcribed in parallel (default `6`) |
+| `GEMINI_TRANSCRIBE_THINKING` | Thinking budget for transcription: `0` off (default), `-1` model default, or a token count |
+| `GEMINI_CHECK_MODEL` | Model that listens back to each Gemini transition to confirm it says only its line (default `gemini-3.5-flash`) |
 | `FFMPEG_PATH` | Optional ffmpeg binary; defaults to the bundled `ffmpeg-static` |
 | `TRANSITION_VOICE` | `auto`, `local`, `elevenlabs`, `gemini` or `off` for smooth-transition voices |
 | `VOICE_CLONE_SERVER` | URL of `voice-server/` running on your machine |
@@ -50,12 +52,22 @@ With Vertex AI, authenticate with `gcloud auth application-default login` or a s
 
 ### Transcribing with Gemini
 
-When no GPU server is configured or reachable, the server re-encodes the episode to a small mono MP3,
-splits it into ~10-minute chunks at pauses (so cuts fall between sentences), has Gemini transcribe a few
-chunks at a time with per-segment timestamps and speaker labels, and stitches the results back onto the
-episode timeline. A 105-minute episode takes about three minutes. If a GPU job fails partway in `auto`
-mode, it falls back to Gemini. Speaker labels come from each chunk separately, so the same person can be
-"Speaker 1" in one part and named in another.
+When no GPU server is configured or reachable, Gemini transcribes the audio itself:
+
+- One ffmpeg pass decodes the episode to 16 kHz mono and finds the pauses. Each ~5-minute chunk is cut at
+  a pause and sent to Gemini as soon as the decoder passes it, so transcription starts within seconds and
+  six chunks run at once. A 105-minute episode takes 65–80 seconds on a Raspberry Pi 5.
+- Thinking is off for transcription. In testing it added ~40% to each chunk's time without more
+  accurate timestamps.
+- Gemini occasionally skips a stretch of speech. Any gap over 6 s that isn't silence gets re-transcribed
+  and merged back in.
+- File size doesn't affect speed: Gemini processes audio at a fixed ~30 tokens per second of audio
+  regardless of bitrate. The 32 kbps chunks just keep uploads quick.
+- The UI shows a progress bar with time elapsed and an estimate of time left, based on past jobs and
+  then on how fast chunks are coming back.
+
+If a GPU job fails partway in `auto` mode, it falls back to Gemini. Speaker labels come from each chunk
+separately, so the same person can be "Speaker 1" in one part and named in another.
 
 ### Serving on your network
 
@@ -99,8 +111,10 @@ Voices come from either:
 
 - **Gemini** (needs no extra setup) — not a clone. Gemini only clones a voice with a consent recording from
   its owner, so instead Gemini listens to the host sample, describes the voice (age range, pitch, accent,
-  pace), designs a new synthetic voice from that description and reads the bridges with
-  `gemini-3.8-flash-tts`. The designed voice is deleted after each cut. On Vertex, or if voice design
+  pace, delivery), designs a new synthetic voice from that description and reads the bridges with
+  `gemini-3.8-flash-tts`. The TTS request contains only the words to say, and every take is transcribed
+  back and regenerated if it says anything else. A bridge that still doesn't come out clean is left out.
+  The designed voice is deleted after each cut. On Vertex, or if voice design
   fails, it uses the closest stock Gemini voice instead.
 
 `TRANSITION_VOICE=auto` (default) uses the local server when configured, then ElevenLabs, then Gemini.

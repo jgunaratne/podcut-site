@@ -7,7 +7,7 @@
 // TRANSITION_VOICE picks one explicitly; "auto" (default) prefers local, then ElevenLabs, then Gemini.
 import fs from 'fs';
 import path from 'path';
-import { MODELS, gemini, geminiConfigured, geminiMode, generateJSON, withRetry } from './gemini.js';
+import { MODELS, gemini, geminiConfigured, geminiMode, generateJSON, generateText, withRetry } from './gemini.js';
 
 const ELEVEN_BASE = process.env.ELEVENLABS_BASE_URL || 'https://api.elevenlabs.io';
 const ELEVEN_MODEL = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
@@ -76,6 +76,49 @@ function pcmToWav(pcm, rate = 24000) {
   return Buffer.concat([header, pcm]);
 }
 
+/** One TTS call. The request holds only the words to speak — no instructions. */
+async function synthesize(ai, text, voiceConfig) {
+  const res = await withRetry(() => ai.models.generateContent({
+    model: MODELS.tts,
+    contents: [{ role: 'user', parts: [{ text }] }],
+    config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig } },
+  }), { label: 'tts' });
+  const audio = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
+  if (!audio?.data) throw new Error(`${MODELS.tts} returned no audio`);
+  let buf = Buffer.from(audio.data, 'base64');
+  if (!/wav/i.test(audio.mimeType || '')) {
+    const rate = Number((audio.mimeType || '').match(/rate=(\d+)/)?.[1]) || 24000;
+    buf = pcmToWav(buf, rate);
+  }
+  if (buf.length < 5000) throw new Error('Gemini TTS returned empty audio');
+  return buf;
+}
+
+const words = (t) => String(t).toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
+
+/**
+ * Listen back to generated speech and confirm it is the line and nothing else, so a
+ * spoken stage direction or a garbled take never makes it into a cut.
+ */
+async function saysExactly(wavBuf, line) {
+  const heard = (await generateText({
+    model: MODELS.check,
+    label: 'tts check',
+    config: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+    input: [
+      { inlineData: { mimeType: 'audio/wav', data: wavBuf.toString('base64') } },
+      { text: 'Transcribe this audio verbatim. Output only the words spoken.' },
+    ],
+  })).trim();
+  const expected = new Set(words(line));
+  const got = words(heard);
+  // Allow for numbers and contractions written differently ("$300" vs "three hundred").
+  const extra = got.filter((w) => !expected.has(w)).length;
+  const missing = [...expected].filter((w) => !got.includes(w)).length;
+  const slack = Math.max(3, Math.round(expected.size * 0.25));
+  return { ok: extra <= slack && missing <= slack, heard };
+}
+
 /**
  * Gemini transition voice. Gemini only clones a voice with a consent recording from its
  * owner, which a podcast host hasn't given, so this designs a new synthetic voice from a
@@ -114,7 +157,9 @@ feel to read short linking lines in an edited version of the show. Describe the 
           ...(profile.gender ? { gender: profile.gender } : {}),
           ...(profile.accent ? { accent: profile.accent } : {}),
           ...(profile.pitch ? { pitch: profile.pitch } : {}),
-          prompted: { input: profile.description },
+          // The delivery style is part of the voice itself: the TTS request carries only the line,
+          // because any instruction in it can end up spoken aloud.
+          prompted: { input: [profile.description, profile.delivery && `Delivery: ${profile.delivery}.`].filter(Boolean).join(' ') },
         },
       }), { label: 'voice design' });
       voiceId = created.id;
@@ -129,22 +174,17 @@ feel to read short linking lines in an edited version of the show. Describe the 
   return {
     description: voiceId ? `Gemini-designed voice: ${profile.description}` : `Gemini stock voice ${profile.closestStockVoice}`,
     async speak(text, outBase) {
-      const res = await withRetry(() => ai.models.generateContent({
-        model: MODELS.tts,
-        contents: [{ role: 'user', parts: [{ text: `Say in a ${profile.delivery || 'relaxed, conversational'} podcast-host tone: ${text}` }] }],
-        config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig } },
-      }), { label: 'tts' });
-      const audio = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
-      if (!audio?.data) throw new Error(`${MODELS.tts} returned no audio`);
-      let buf = Buffer.from(audio.data, 'base64');
-      if (!/wav/i.test(audio.mimeType || '')) {
-        const rate = Number((audio.mimeType || '').match(/rate=(\d+)/)?.[1]) || 24000;
-        buf = pcmToWav(buf, rate);
-      }
       const outFile = `${outBase}.wav`;
-      fs.writeFileSync(outFile, buf);
-      if (buf.length < 5000) throw new Error('Gemini TTS returned empty audio');
-      return outFile;
+      let lastHeard = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const buf = await synthesize(ai, text, voiceConfig);
+        fs.writeFileSync(outFile, buf);
+        const check = await saysExactly(buf, text);
+        if (check.ok) return outFile;
+        lastHeard = check.heard;
+        console.warn(`Gemini TTS said "${check.heard.slice(0, 160)}" instead of the line — regenerating (${attempt}/3)`);
+      }
+      throw new Error(`Gemini TTS did not read the line cleanly (heard "${lastHeard.slice(0, 120)}")`);
     },
     async close() {
       if (voiceId) await ai.voices.delete(voiceId).catch(() => { });

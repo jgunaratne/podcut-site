@@ -227,15 +227,23 @@ async function processCut(cutId, { audioUrl, segments, targetSec, preferences, e
           const sampleFile = await extractSample(episodeFile, t.sample.start, t.sample.end, path.join(workDir, 'voice-sample.wav'));
           const voice = await openVoice({ provider, sampleFile, sampleText: t.sample.text, label: cutId });
           try {
+            let skipped = 0;
             for (const [i, line] of t.lines) {
               const prev = clips[i - 1];
               const next = clips[i];
-              const file = await voice.speak(line, path.join(workDir, `bridge-${i}`), {
-                previousText: textOf(segments, prev.endSegment - 2, prev.endSegment).slice(-300),
-                nextText: textOf(segments, next.startSegment, next.startSegment + 2).slice(0, 300),
-              });
-              bridges.set(i, { text: line, file, duration: await probeDuration(file) });
+              try {
+                const file = await voice.speak(line, path.join(workDir, `bridge-${i}`), {
+                  previousText: textOf(segments, prev.endSegment - 2, prev.endSegment).slice(-300),
+                  nextText: textOf(segments, next.startSegment, next.startSegment + 2).slice(0, 300),
+                });
+                bridges.set(i, { text: line, file, duration: await probeDuration(file) });
+              } catch (err) {
+                // One bad take shouldn't cost the other transitions; that join just stays a plain fade.
+                skipped++;
+                console.warn(`[cut ${cutId}] Transition before clip ${i} skipped: ${err.message}`);
+              }
             }
+            if (skipped) warning = `${skipped} spoken transition(s) were skipped because the voice didn't read them cleanly.`;
           } finally {
             await voice.close();
           }

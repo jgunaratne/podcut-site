@@ -8,21 +8,48 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState(null);
 
-  // While a job runs, show what the server is doing (GPU vs Gemini, parts done).
+  // While a job runs, show what the server is doing, how long it has taken and how long is left.
   const [stage, setStage] = useState(null);
+  const [prog, setProg] = useState(null); // server progress + the moment we received it
+  const [, setTick] = useState(0);
   useEffect(() => {
-    if (!loading || !episode?.id) { setStage(null); return undefined; }
+    if (!loading || !episode?.id) { setStage(null); setProg(null); return undefined; }
     let alive = true;
     const poll = async () => {
       try {
         const res = await fetch(`/api/transcriptions/${episode.id}`);
-        if (res.ok && alive) setStage((await res.json()).stage || null);
-      } catch { /* keep the last stage */ }
+        if (!res.ok || !alive) return;
+        const data = await res.json();
+        setStage(data.stage || null);
+        if (data.progress) {
+          setProg((prev) => ({
+            ...data.progress,
+            at: Date.now(),
+            // Never let the bar move backwards when the estimate is revised.
+            fraction: data.progress.fraction == null ? prev?.fraction ?? null
+              : Math.max(prev?.fraction ?? 0, data.progress.fraction),
+          }));
+        }
+      } catch { /* keep the last values */ }
     };
     poll();
-    const timer = setInterval(poll, 4000);
-    return () => { alive = false; clearInterval(timer); };
+    const pollTimer = setInterval(poll, 3000);
+    const tickTimer = setInterval(() => setTick((t) => t + 1), 1000); // smooth clock between polls
+    return () => { alive = false; clearInterval(pollTimer); clearInterval(tickTimer); };
   }, [loading, episode?.id]);
+
+  // Interpolate between polls so the clock and countdown move every second.
+  const sinceFetch = prog ? (Date.now() - prog.at) / 1000 : 0;
+  const elapsed = prog ? prog.elapsedSec + sinceFetch : null;
+  const left = prog?.etaSec != null ? Math.max(0, prog.etaSec - sinceFetch) : null;
+  let fraction = prog?.fraction ?? null;
+  if (fraction != null && left != null && elapsed != null) {
+    fraction = Math.max(fraction, Math.min(0.99, elapsed / (elapsed + left)));
+  }
+  const clock = (sec) => {
+    const t = Math.max(0, Math.round(sec));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
 
   const handleSeek = (time) => {
     seekTo(time, episode, podcast);
@@ -147,7 +174,25 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
         </div>
         <div className="transcription-content" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
           <p>{stage || 'Starting transcription…'}</p>
-          <p style={{ marginTop: '8px', fontSize: '12px' }}>
+          <div
+            className={`transcribe-progress ${fraction == null ? 'indeterminate' : ''}`}
+            role="progressbar"
+            aria-label="Transcription progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={fraction == null ? undefined : Math.round(fraction * 100)}
+          >
+            <div className="transcribe-progress-fill" style={fraction == null ? undefined : { width: `${(fraction * 100).toFixed(1)}%` }} />
+          </div>
+          <div className="transcribe-progress-times">
+            <span>{elapsed != null ? `${clock(elapsed)} elapsed` : '\u00a0'}</span>
+            <span>
+              {left != null
+                ? (left < 1 ? 'Finishing up…' : `about ${clock(left)} left`)
+                : elapsed != null ? 'Estimating time left…' : ''}
+            </span>
+          </div>
+          <p style={{ marginTop: '12px', fontSize: '12px' }}>
             Uses the GPU server when it is available, otherwise Gemini transcribes the audio directly.
           </p>
         </div>

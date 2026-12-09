@@ -1655,3 +1655,42 @@ body {
 }
 .voice-footnote { font-size: 12px; color: var(--text-muted); margin-top: 20px; line-height: 1.6; }
 .voice-card-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+
+/* Transcription progress */
+.transcribe-progress {
+  position: relative;
+  height: 8px;
+  max-width: 420px;
+  margin: 16px auto 0;
+  border-radius: 999px;
+  background: var(--bg-glass-border);
+  overflow: hidden;
+}
+.transcribe-progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--accent-gradient);
+  transition: width 0.9s linear;
+}
+.transcribe-progress.indeterminate .transcribe-progress-fill {
+  width: 30%;
+  animation: transcribe-progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes transcribe-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+.transcribe-progress-times {
+  display: flex;
+  justify-content: space-between;
+  max-width: 420px;
+  margin: 8px auto 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .transcribe-progress-fill { transition: none; }
+  .transcribe-progress.indeterminate .transcribe-progress-fill { animation: none; width: 100%; opacity: 0.35; }
+}

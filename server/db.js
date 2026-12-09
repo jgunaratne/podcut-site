@@ -53,7 +53,7 @@ try {
 }
 
 // Migration: progress text while transcribing, and which engine produced the transcript
-for (const col of ['stage', 'engine']) {
+for (const col of ['stage', 'engine', 'progress']) {
   try {
     db.prepare(`SELECT ${col} FROM transcriptions LIMIT 1`).get();
   } catch {

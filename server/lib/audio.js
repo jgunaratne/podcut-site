@@ -6,7 +6,7 @@ import path from 'path';
 import ffmpegStatic from 'ffmpeg-static';
 import { CLIP_GAP_SEC } from './cutPlanner.js';
 
-const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg';
+export const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg';
 
 const EXT_BY_TYPE = {
   'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a',
@@ -60,6 +60,20 @@ export async function probeDuration(file) {
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
+/** Duration from the container header — instant, but only as accurate as the header. */
+export function headerDuration(file) {
+  return new Promise((resolve) => {
+    const proc = spawn(FFMPEG, ['-hide_banner', '-i', file]);
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d.toString(); });
+    proc.on('error', () => resolve(null));
+    proc.on('close', () => {
+      const m = err.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
+      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null);
+    });
+  });
+}
+
 /** Cut a clean mono WAV voice sample (for cloning) out of the episode. */
 export function extractSample(inputFile, start, end, outFile) {
   return runFfmpeg([
@@ -106,33 +120,3 @@ export function renderCut(inputFile, items, outFile, { smooth = false, comment =
   return runFfmpeg(args).then(() => outFile);
 }
 
-/**
- * Re-encode an episode to a small mono MP3 for Gemini (16 kHz, 32 kbps ≈ 14 MB/hour) and
- * find its silences in the same pass, so chunks can be split between sentences.
- * Returns { file, duration, silences: [{ start, end }] }.
- */
-export async function prepareForGemini(inputFile, outFile) {
-  const out = await runFfmpeg([
-    '-hide_banner', '-y', '-i', inputFile, '-vn',
-    '-af', 'silencedetect=noise=-35dB:d=0.35', '-ac', '1', '-ar', '16000', '-b:a', '32k', outFile,
-  ]);
-  const silences = [];
-  let open = null;
-  for (const m of out.matchAll(/silence_(start|end): (-?\d+(?:\.\d+)?)/g)) {
-    const t = Number(m[2]);
-    if (m[1] === 'start') open = Math.max(0, t);
-    else if (open != null) { silences.push({ start: open, end: t }); open = null; }
-  }
-  const times = [...out.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)];
-  const last = times[times.length - 1];
-  const duration = last ? Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]) : await probeDuration(outFile);
-  return { file: outFile, duration, silences };
-}
-
-/** Copy [start, end) of an MP3 into its own file without re-encoding. */
-export function sliceAudio(inputFile, start, end, outFile) {
-  return runFfmpeg([
-    '-hide_banner', '-loglevel', 'error', '-y',
-    '-ss', start.toFixed(3), '-to', end.toFixed(3), '-i', inputFile, '-c', 'copy', outFile,
-  ]).then(() => outFile);
-}
