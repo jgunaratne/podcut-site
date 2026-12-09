@@ -18,30 +18,18 @@ summarizeRouter.get('/summarize/estimate', (req, res) => {
   res.json({ etaSec: Math.round(estimate('summary', summaryScale(Number(req.query.chars) || 50000))) });
 });
 
-summarizeRouter.post('/summarize', async (req, res) => {
-  const { episodeId, text, segments, force } = req.body;
-  if (!episodeId || !text) {
-    return res.status(400).json({ error: 'episodeId and text required' });
-  }
+// Summaries in progress (and recent failures), so a reloaded page can pick them back up.
+const jobs = new Map(); // episodeId → { status: 'processing' | 'failed', startedAt, etaSec, error }
 
-  // Check if summary already exists (skip if force regeneration)
-  if (!force) {
-    const existing = db.prepare('SELECT summary FROM transcriptions WHERE episode_id = ?').get(episodeId);
-    if (existing?.summary) {
-      return res.json({ summary: existing.summary });
-    }
-  }
+function jobView(episodeId) {
+  const job = jobs.get(episodeId);
+  if (job) return { ...job, elapsedSec: Math.round((Date.now() - job.startedAt) / 1000) };
+  const row = db.prepare('SELECT summary FROM transcriptions WHERE episode_id = ?').get(episodeId);
+  return row?.summary ? { status: 'completed', summary: row.summary } : { status: 'none' };
+}
 
-  try {
-    // Build timestamped transcript from segments if available
-    let transcript;
-    if (segments && segments.length > 0) {
-      transcript = segments.map(seg => `[${formatTime(seg.start)}] ${seg.text}`).join('\n');
-    } else {
-      transcript = text.slice(0, 100000);
-    }
-
-    const prompt = `You are a podcast summarizer. Given the following timestamped podcast transcript, provide a clear, well-structured summary.
+async function runSummary(episodeId, transcript) {
+  const prompt = `You are a podcast summarizer. Given the following timestamped podcast transcript, provide a clear, well-structured summary.
 
 Include:
 - A brief overview (2-3 sentences)
@@ -56,19 +44,46 @@ Keep the summary concise but informative. Use markdown formatting.
 TIMESTAMPED TRANSCRIPT:
 ${transcript.slice(0, 100000)}`;
 
-    console.log(`Summarizing episode ${episodeId} (${transcript.length} chars)...`);
-
+  console.log(`Summarizing episode ${episodeId} (${transcript.length} chars)...`);
+  try {
     const started = Date.now();
     const summary = await generateText({ model: MODELS.summary, input: prompt, label: 'summary' });
     recordTiming('summary', (Date.now() - started) / 1000, summaryScale(transcript.length));
-
-    // Cache the summary in the database
     db.prepare('UPDATE transcriptions SET summary = ? WHERE episode_id = ?').run(summary, episodeId);
-
+    jobs.delete(episodeId);
     console.log(`Summary generated for ${episodeId} (${summary.length} chars)`);
-    res.json({ summary });
   } catch (err) {
     console.error('Summarization error:', err);
-    res.status(500).json({ error: err.message || 'Summarization failed' });
+    jobs.set(episodeId, { status: 'failed', error: err.message || 'Summarization failed', startedAt: jobs.get(episodeId)?.startedAt || Date.now() });
   }
+}
+
+// Start a summary in the background (202), or return the cached one. Poll GET /summary/:episodeId.
+summarizeRouter.post('/summarize', (req, res) => {
+  const { episodeId, force } = req.body;
+  if (!episodeId) return res.status(400).json({ error: 'episodeId required' });
+
+  if (jobs.get(episodeId)?.status === 'processing') return res.status(202).json(jobView(episodeId));
+  const row = db.prepare('SELECT text, segments, summary FROM transcriptions WHERE episode_id = ?').get(episodeId);
+  if (!force && row?.summary) return res.json({ status: 'completed', summary: row.summary });
+
+  // Build a timestamped transcript from the saved segments (or what the client sent).
+  const segments = row?.segments ? JSON.parse(row.segments) : req.body.segments;
+  const text = row?.text || req.body.text;
+  if (!text && !segments?.length) return res.status(400).json({ error: 'No transcript to summarize' });
+  const transcript = segments?.length
+    ? segments.map((seg) => `[${formatTime(seg.start)}] ${seg.text}`).join('\n')
+    : text.slice(0, 100000);
+
+  jobs.set(episodeId, {
+    status: 'processing',
+    startedAt: Date.now(),
+    etaSec: Math.round(estimate('summary', summaryScale(transcript.length))),
+  });
+  runSummary(episodeId, transcript);
+  res.status(202).json(jobView(episodeId));
+});
+
+summarizeRouter.get('/summary/:episodeId', (req, res) => {
+  res.json(jobView(req.params.episodeId));
 });

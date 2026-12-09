@@ -107,19 +107,22 @@ function App() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  // Global transcription tracker — fires transcription and polls for completion
-  const startTranscription = useCallback(async (episode, podcast) => {
+  // Global transcription tracker — fires transcription and polls for completion.
+  // `resume` re-attaches to a job already running on the server (e.g. after a reload) without a "started" toast.
+  const startTranscription = useCallback(async (episode, podcast, { resume = false } = {}) => {
     if (!episode?.audioUrl || !episode?.id) return;
     if (pendingTranscriptions[episode.id]) return; // already in progress
 
     setPendingTranscriptions(prev => ({ ...prev, [episode.id]: true }));
 
-    addToast({
-      type: 'info',
-      title: 'Transcription started',
-      message: episode.title,
-      duration: 4000,
-    });
+    if (!resume) {
+      addToast({
+        type: 'info',
+        title: 'Transcription started',
+        message: episode.title,
+        duration: 4000,
+      });
+    }
 
     try {
       // Check if already transcribed

@@ -45,6 +45,7 @@ export const parseDuration = (value) => {
 
 function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTranscription }) {
   const { playEpisode, seekTo, currentEpisode, addToast, engines, processing } = usePlayer();
+  const transcribeEngine = processing && !processing.gpu?.transcription?.configured ? 'gemini' : engines.transcribe;
   const engine = processing && !processing.gpu?.voice?.configured ? 'gemini' : engines.voice;
   const saved = useRef(loadPrefs()).current;
   const [minutes, setMinutes] = useState(saved.minutes);
@@ -69,8 +70,17 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
       const data = await res.json();
       const list = data.cuts || [];
       setCuts(list.filter((c) => c.status === 'completed'));
+      // A cut still running on the server (e.g. started before a reload): show it and follow it.
       const running = list.find((c) => c.status === 'processing');
-      if (running) { setJob(running); poll(running.cutId); }
+      if (running) {
+        setJob(running);
+        setBusy(true);
+        setInterests(running.preferences || '');
+        setSmooth(!!running.smooth);
+        if (PRESETS.includes(running.targetMinutes)) { setMinutes(running.targetMinutes); setCustomMinutes(''); }
+        else setCustomMinutes(String(running.targetMinutes));
+        poll(running.cutId);
+      }
     } catch { }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [episode?.id]);
@@ -130,11 +140,8 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
     setError(null);
     if (!override) savePrefs({ minutes: targetMinutes, interests: preferences, smooth });
     try {
-      if (!hasTranscript) {
-        setJob({ status: 'processing', stage: 'transcribing' });
-        const t = await ensureTranscription();
-        if (t?.status !== 'completed') throw new Error('The episode needs a transcript before it can be cut');
-      }
+      // Without a transcript the server transcribes first and then cuts, even if this page is closed.
+      if (!hasTranscript) setJob({ status: 'processing', stage: 'transcribing' });
       const res = await fetch('/api/cut', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,12 +155,15 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           preferences,
           smooth: useSmooth,
           engine,
+          transcribeEngine,
+          podcastId: podcast?.collectionId,
           force,
         }),
       });
       const data = await res.json();
       if (!res.ok && res.status !== 202) throw new Error(data.error || 'Could not start the cut');
       setJob(data);
+      if (data.stage === 'transcribing') ensureTranscription(); // show the transcription's progress too
       if (data.status === 'processing') {
         poll(data.cutId);
       } else {

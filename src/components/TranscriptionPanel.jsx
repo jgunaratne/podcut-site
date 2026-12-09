@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePlayer } from '../App.jsx';
 import JobProgress from './JobProgress.jsx';
 
@@ -29,8 +29,47 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
     return () => { alive = false; clearInterval(pollTimer); };
   }, [loading, episode?.id]);
 
-  // Summaries are one request: estimate up front from past runs and count down locally.
+  // Summaries run on the server; estimate up front from past runs and count down locally.
   const [summaryJob, setSummaryJob] = useState(null); // { startedAt, etaSec }
+  const summaryPoll = useRef(null);
+
+  // Apply a /api/summary or /api/summarize response, polling while the summary is still being written.
+  const applySummary = (data) => {
+    clearTimeout(summaryPoll.current);
+    if (data.status === 'completed') {
+      setSummary(data.summary);
+      setSummarizing(false);
+    } else if (data.status === 'processing') {
+      setSummarizing(true);
+      setSummaryJob({ startedAt: Date.now() - (data.elapsedSec || 0) * 1000, etaSec: data.etaSec ?? null });
+      summaryPoll.current = setTimeout(() => {
+        fetch(`/api/summary/${encodeURIComponent(episode.id)}`)
+          .then((r) => r.json())
+          .then(applySummary)
+          .catch(() => applySummary(data));
+      }, 3000);
+    } else if (data.status === 'failed') {
+      setSummaryError(data.error || 'Summarization failed');
+      setSummarizing(false);
+    } else {
+      setSummarizing(false);
+    }
+  };
+
+  // Load a saved summary, or pick up one still being written (e.g. after a reload).
+  const transcribed = transcription?.status === 'completed';
+  useEffect(() => {
+    if (!transcribed || !episode?.id) return undefined;
+    fetch(`/api/summary/${encodeURIComponent(episode.id)}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.status === 'processing') setView('summary');
+        if (data.status === 'completed' || data.status === 'processing') applySummary(data);
+      })
+      .catch(() => { });
+    return () => clearTimeout(summaryPoll.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transcribed, episode?.id]);
 
   const handleSeek = (time) => {
     seekTo(time, episode, podcast);
@@ -40,12 +79,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
     if ((!force && summary) || summarizing || !transcription?.text) return;
     setSummarizing(true);
     setSummaryError(null);
-    const startedAt = Date.now();
-    setSummaryJob({ startedAt, etaSec: null });
-    fetch(`/api/summarize/estimate?chars=${transcription.text.length}`)
-      .then((r) => r.json())
-      .then((d) => setSummaryJob((j) => (j?.startedAt === startedAt ? { ...j, etaSec: d.etaSec } : j)))
-      .catch(() => { });
+    setSummaryJob({ startedAt: Date.now(), etaSec: null });
     try {
       const episodeId = episode?.id || 'unknown';
       const res = await fetch('/api/summarize', {
@@ -58,16 +92,12 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           force,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Summarization failed');
-      }
       const data = await res.json();
-      setSummary(data.summary);
+      if (!res.ok && res.status !== 202) throw new Error(data.error || 'Summarization failed');
+      applySummary(data);
     } catch (err) {
       console.error('Summary error:', err);
       setSummaryError(err.message);
-    } finally {
       setSummarizing(false);
     }
   };

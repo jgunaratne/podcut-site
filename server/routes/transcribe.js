@@ -261,41 +261,54 @@ async function processTranscription(audioUrl, episodeId, podcastId, episodeTitle
   }
 }
 
+/**
+ * Start transcribing an episode in the background unless it is already done or running.
+ * Returns the existing row when there is one worth keeping, otherwise null.
+ */
+export function startTranscriptionJob({ audioUrl, episodeId, podcastId, episodeTitle, engine }) {
+  const existing = db.prepare('SELECT * FROM transcriptions WHERE episode_id = ?').get(episodeId);
+  if (existing && (existing.status === 'completed' || existing.status === 'processing')) return existing;
+  // A failed attempt is cleared so it can be retried.
+  if (existing) db.prepare('DELETE FROM transcriptions WHERE episode_id = ?').run(episodeId);
+
+  db.prepare(`
+    INSERT INTO transcriptions (episode_id, podcast_id, episode_title, status)
+    VALUES (?, ?, ?, 'processing')
+  `).run(episodeId, podcastId || null, episodeTitle || null);
+
+  // Fire and forget — keeps running if the browser goes away.
+  processTranscription(audioUrl, episodeId, podcastId, episodeTitle, ['gpu', 'gemini'].includes(engine) ? engine : undefined);
+  return null;
+}
+
+/** Resolve with the finished transcription row (or reject with its error) once it stops processing. */
+export async function waitForTranscription(episodeId) {
+  for (;;) {
+    const row = db.prepare('SELECT * FROM transcriptions WHERE episode_id = ?').get(episodeId);
+    if (!row) throw new Error('The transcription was deleted');
+    if (row.status === 'completed') return row;
+    if (row.status === 'failed') throw new Error(`Transcription failed: ${row.error || 'unknown error'}`);
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
 transcribeRouter.post('/transcribe', async (req, res) => {
   const { audioUrl, episodeId, podcastId, episodeTitle, engine } = req.body;
   if (!audioUrl || !episodeId) {
     return res.status(400).json({ error: 'audioUrl and episodeId required' });
   }
 
-  // Check if transcription already exists in DB
-  const existing = db.prepare('SELECT * FROM transcriptions WHERE episode_id = ?').get(episodeId);
-  if (existing) {
-    if (existing.status === 'completed') {
-      return res.json({
-        status: 'completed',
-        text: existing.text,
-        segments: JSON.parse(existing.segments || '[]'),
-        language: existing.language,
-        duration: existing.duration,
-        processing_time: existing.processing_time,
-      });
-    }
-    if (existing.status === 'processing') {
-      return res.status(202).json({ status: 'processing', episodeId });
-    }
-    // If failed, delete old row so we can retry
-    db.prepare('DELETE FROM transcriptions WHERE episode_id = ?').run(episodeId);
+  const existing = startTranscriptionJob({ audioUrl, episodeId, podcastId, episodeTitle, engine });
+  if (existing?.status === 'completed') {
+    return res.json({
+      status: 'completed',
+      text: existing.text,
+      segments: JSON.parse(existing.segments || '[]'),
+      language: existing.language,
+      duration: existing.duration,
+      processing_time: existing.processing_time,
+    });
   }
-
-  // Insert a processing placeholder row
-  db.prepare(`
-    INSERT INTO transcriptions (episode_id, podcast_id, episode_title, status)
-    VALUES (?, ?, ?, 'processing')
-  `).run(episodeId, podcastId || null, episodeTitle || null);
-
-  // Fire and forget — process in background
-  processTranscription(audioUrl, episodeId, podcastId, episodeTitle, ['gpu', 'gemini'].includes(engine) ? engine : undefined);
-
   res.status(202).json({ status: 'processing', episodeId });
 });
 

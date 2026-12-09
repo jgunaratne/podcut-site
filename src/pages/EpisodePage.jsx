@@ -27,7 +27,7 @@ function EpisodePage() {
     const fetchData = async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/podcast/${podcastId}?feedUrl=${encodeURIComponent(feedUrl)}`);
+        const res = await fetch(`/api/podcast/${podcastId}?feedUrl=${encodeURIComponent(feedUrl)}&art=${encodeURIComponent(artworkUrl || '')}&artist=${encodeURIComponent(artistName || '')}&name=${encodeURIComponent(podcastName || '')}`);
         const data = await res.json();
         if (!data.image && artworkUrl) data.image = artworkUrl;
         if (!data.author && artistName) data.author = artistName;
@@ -44,6 +44,12 @@ function EpisodePage() {
               const tData = await tRes.json();
               if (tData.status === 'completed' || tData.status === 'failed') {
                 setTranscription(tData);
+              } else if (tData.status === 'processing') {
+                // Still running on the server (started before a reload or from another tab): follow it.
+                setTranscribing(true);
+                startTranscription(ep, data, { resume: true })
+                  .then((t) => { if (t) setTranscription(t); })
+                  .finally(() => setTranscribing(false));
               }
             }
           } catch { }
@@ -56,6 +62,7 @@ function EpisodePage() {
     };
 
     if (feedUrl) fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [podcastId, episodeId, feedUrl]);
 
   const handlePlay = () => {

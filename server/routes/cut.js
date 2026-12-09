@@ -11,6 +11,7 @@ import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
 import { openVoice, resolveVoice } from '../lib/voice.js';
 import os from 'os';
 import { estimate, recordTiming, progressShape } from '../lib/estimates.js';
+import { startTranscriptionJob, waitForTranscription } from './transcribe.js';
 
 export const cutRouter = Router();
 
@@ -610,20 +611,19 @@ cutRouter.post('/cut', async (req, res) => {
   }
   const targetMinutes = Math.round(minutes * 2) / 2; // half-minute steps
 
-  const transcript = db.prepare(`SELECT segments, duration, status FROM transcriptions WHERE episode_id = ?`).get(episodeId);
-  if (!transcript || transcript.status !== 'completed') {
-    return res.status(409).json({ error: 'Transcribe the episode before cutting it', code: 'needs_transcript' });
-  }
-  const segments = JSON.parse(transcript.segments || '[]').filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end));
-  if (!segments.length) return res.status(422).json({ error: 'Transcript has no timestamped segments' });
-
-  const sourceSec = transcript.duration || segments[segments.length - 1].end;
-  const targetSec = targetMinutes * 60;
-  if (targetSec >= sourceSec - 30) {
-    return res.status(400).json({
-      error: `This episode is only ${formatTime(sourceSec)} long — pick a shorter length`,
-      code: 'too_long',
-    });
+  // No transcript yet: start one (or join the one running) and let the cut follow it on the server,
+  // so closing the page doesn't stop "Transcribe & create cut" halfway.
+  let transcript = db.prepare(`SELECT segments, duration, status FROM transcriptions WHERE episode_id = ?`).get(episodeId);
+  const needsTranscript = transcript?.status !== 'completed';
+  if (needsTranscript) {
+    const transcribeEngine = ['gpu', 'gemini'].includes(req.body?.transcribeEngine) ? req.body.transcribeEngine : undefined;
+    startTranscriptionJob({ audioUrl, episodeId, podcastId: req.body?.podcastId, episodeTitle, engine: transcribeEngine });
+  } else {
+    try {
+      cutTarget(transcript, targetMinutes);
+    } catch (err) {
+      return res.status(err.httpStatus || 400).json({ error: err.message, code: err.code });
+    }
   }
 
   const cutId = cutKey(episodeId, targetMinutes, preferences, smooth, engine);
@@ -640,12 +640,38 @@ cutRouter.post('/cut', async (req, res) => {
   }
 
   db.prepare(`INSERT INTO cuts (id, episode_id, episode_title, target_minutes, preferences, smooth, status, stage)
-              VALUES (?, ?, ?, ?, ?, ?, 'processing', 'queued')`)
-    .run(cutId, episodeId, episodeTitle || null, targetMinutes, preferences.trim(), smooth ? 1 : 0);
+              VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)`)
+    .run(cutId, episodeId, episodeTitle || null, targetMinutes, preferences.trim(), smooth ? 1 : 0, needsTranscript ? 'transcribing' : 'queued');
 
-  processCut(cutId, { audioUrl, segments, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine });
+  const job = { audioUrl, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine };
+  (async () => {
+    try {
+      if (needsTranscript) {
+        transcript = await waitForTranscription(episodeId);
+        if (db.prepare('SELECT 1 FROM cuts WHERE id = ?').get(cutId) == null) return; // deleted meanwhile
+        db.prepare(`UPDATE cuts SET stage = 'queued' WHERE id = ?`).run(cutId);
+      }
+      await processCut(cutId, { ...job, ...cutTarget(transcript, targetMinutes) });
+    } catch (err) {
+      console.error(`[cut ${cutId}] Failed:`, err.message);
+      db.prepare(`UPDATE cuts SET status = 'failed', error = ? WHERE id = ?`).run(err.message || 'Cut failed', cutId);
+    }
+  })();
   res.status(202).json(serialize(db.prepare('SELECT * FROM cuts WHERE id = ?').get(cutId)));
 });
+
+/** Timestamped segments and target length for a cut, or an error explaining why it can't be made. */
+function cutTarget(transcript, targetMinutes) {
+  const fail = (message, code, httpStatus = 400) => Object.assign(new Error(message), { code, httpStatus });
+  const segments = JSON.parse(transcript.segments || '[]').filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end));
+  if (!segments.length) throw fail('Transcript has no timestamped segments', 'no_segments', 422);
+  const sourceSec = transcript.duration || segments[segments.length - 1].end;
+  const targetSec = targetMinutes * 60;
+  if (targetSec >= sourceSec - 30) {
+    throw fail(`This episode is only ${formatTime(sourceSec)} long — pick a shorter length`, 'too_long');
+  }
+  return { segments, targetSec };
+}
 
 cutRouter.get('/cuts', (req, res) => {
   const { episodeId } = req.query;
