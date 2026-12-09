@@ -47,6 +47,7 @@ npm run dev            # API on :3001, Vite dev server alongside it
 | `GPU_SERVER` | Optional base URL of a GPU transcription server |
 | `PORT` | API port (default `3001`) |
 | `HOST` | Interface to bind (default all; the systemd unit uses `127.0.0.1`) |
+| `AUTH_PASSWORD` | Require this password (HTTP Basic auth, any username) for the whole app. Unset = no login |
 
 With Vertex AI, authenticate with `gcloud auth application-default login` or a service account.
 
@@ -73,6 +74,9 @@ separately, so the same person can be "Speaker 1" in one part and named in anoth
 
 `deploy/` has a systemd unit, an mDNS alias and an nginx vhost that serve the built app at
 `http://podcut.local`. Run `npm run build`, then `sudo deploy/install.sh`.
+
+`sudo deploy/install-public.sh` also serves it on port 8087 (`http://your-hostname.example.com:8087` once the
+router forwards TCP 8087 to this host). Set `AUTH_PASSWORD` in `.env` first.
 
 ### How smart cuts work
 
