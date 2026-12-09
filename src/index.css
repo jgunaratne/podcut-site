@@ -1581,3 +1581,77 @@ body {
   white-space: nowrap;
 }
 .cut-history-open:hover { color: var(--accent-primary); }
+
+.cut-smooth {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--bg-glass-border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  cursor: pointer;
+}
+.cut-smooth input { margin-top: 3px; accent-color: var(--accent-primary); }
+.cut-smooth.unavailable { cursor: default; }
+.cut-smooth.unavailable .cut-smooth-title { color: var(--text-muted); }
+.cut-smooth-text { display: flex; flex-direction: column; gap: 3px; }
+.cut-smooth-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.cut-smooth a { color: var(--accent-primary); }
+
+.cut-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+  color: var(--accent-secondary);
+  border: 1px solid var(--accent-secondary);
+}
+.cut-warning { font-size: 13px; color: var(--warning); margin: 8px 0; }
+.cut-bridge .segment-time { color: var(--accent-secondary); }
+.cut-bridge-text { font-size: 13px; font-style: italic; color: var(--text-secondary); }
+
+/* ── Voice models page ── */
+.voice-page { max-width: 960px; margin: 0 auto; padding: 32px 0; }
+.voice-page-title { font-size: 26px; font-weight: 800; margin-bottom: 8px; color: var(--text-primary); }
+.voice-page-intro { font-size: 14px; line-height: 1.6; color: var(--text-secondary); margin-bottom: 20px; max-width: 680px; }
+.voice-error { color: var(--danger); font-size: 14px; margin-bottom: 16px; }
+.voice-note { font-size: 13px; color: var(--warning); margin-bottom: 16px; }
+.voice-setup {
+  border: 1px solid var(--bg-glass-border); border-radius: 12px; padding: 18px 20px;
+  background: var(--bg-secondary); margin-bottom: 20px; font-size: 14px; color: var(--text-secondary); line-height: 1.7;
+}
+.voice-setup h3 { font-size: 15px; color: var(--text-primary); margin-bottom: 8px; }
+.voice-setup ol { padding-left: 20px; margin-bottom: 8px; }
+.voice-setup code { font-size: 12px; background: var(--bg-card); padding: 1px 5px; border-radius: 4px; }
+.voice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.voice-card {
+  border: 1px solid var(--bg-glass-border); border-radius: 12px; padding: 16px;
+  background: var(--bg-secondary); display: flex; flex-direction: column; gap: 10px;
+}
+.voice-card.active { border-color: var(--accent-secondary); box-shadow: 0 0 0 1px var(--accent-secondary) inset; }
+.voice-card-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.voice-card-name { font-size: 15px; font-weight: 700; color: var(--text-primary); }
+.voice-card-by { font-size: 12px; color: var(--text-muted); }
+.voice-status { font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--text-muted); display: inline-flex; gap: 6px; align-items: center; }
+.voice-status-active { color: var(--accent-secondary); }
+.voice-status-installed { color: var(--accent-primary); }
+.voice-status-error, .voice-status-install_failed { color: var(--danger); }
+.voice-card-notes { font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
+.voice-card-meta { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.voice-card-meta div { display: flex; gap: 6px; }
+.voice-card-meta dt { color: var(--text-muted); min-width: 84px; }
+.voice-card-meta dd { color: var(--text-primary); margin: 0; }
+.voice-nc { margin-left: 6px; color: var(--warning); font-weight: 600; }
+.voice-card-error { font-size: 12px; color: var(--danger); word-break: break-word; }
+.voice-card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: auto; }
+.voice-accept { font-size: 12px; color: var(--text-secondary); display: flex; gap: 6px; align-items: flex-start; width: 100%; }
+.voice-log {
+  font-size: 11px; max-height: 180px; overflow: auto; background: var(--bg-card);
+  padding: 8px; border-radius: 8px; white-space: pre-wrap; color: var(--text-secondary);
+}
+.voice-footnote { font-size: 12px; color: var(--text-muted); margin-top: 20px; line-height: 1.6; }
+.voice-card-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }

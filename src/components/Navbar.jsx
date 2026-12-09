@@ -34,6 +34,13 @@ function Navbar() {
           </svg>
           Favorites
         </NavLink>
+        <NavLink to="/voices" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="7" y="2.5" width="6" height="10" rx="3" />
+            <path d="M4 9.5a6 6 0 0012 0M10 15.5V18" />
+          </svg>
+          Voices
+        </NavLink>
         <button className="nav-link theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
           {theme === 'dark' ? (
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

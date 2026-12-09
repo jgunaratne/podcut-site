@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
 
 const PRESETS = [5, 10, 15, 20, 30, 45, 60];
@@ -7,14 +8,16 @@ const STAGE_LABEL = {
   queued: 'Queued…',
   planning: 'Gemini is picking the best parts…',
   downloading: 'Fetching the episode audio…',
+  transitions: 'Writing transitions between clips…',
+  voice: 'Recording transitions in the host’s voice…',
   rendering: 'Editing the new audio file…',
 };
 
 const loadPrefs = () => {
   try {
-    return { minutes: 15, interests: '', ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
+    return { minutes: 15, interests: '', smooth: false, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
   } catch {
-    return { minutes: 15, interests: '' };
+    return { minutes: 15, interests: '', smooth: false };
   }
 };
 const savePrefs = (prefs) => {
@@ -44,6 +47,8 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
   const [minutes, setMinutes] = useState(saved.minutes);
   const [customMinutes, setCustomMinutes] = useState(PRESETS.includes(saved.minutes) ? '' : String(saved.minutes));
   const [interests, setInterests] = useState(saved.interests);
+  const [smooth, setSmooth] = useState(!!saved.smooth);
+  const [smoothOption, setSmoothOption] = useState(null); // { available, provider, detail }
   const [job, setJob] = useState(null);         // in-flight or most recently viewed cut
   const [cuts, setCuts] = useState([]);          // completed cuts for this episode
   const [busy, setBusy] = useState(false);
@@ -71,6 +76,15 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
     refreshCuts();
     return () => clearTimeout(pollRef.current);
   }, [refreshCuts]);
+
+  useEffect(() => {
+    fetch('/api/cut/options')
+      .then((r) => r.json())
+      .then((d) => setSmoothOption(d.smoothTransitions || { available: false }))
+      .catch(() => setSmoothOption({ available: false }));
+  }, []);
+
+  const smoothOn = smooth && !!smoothOption?.available;
 
   const poll = (cutId) => {
     clearTimeout(pollRef.current);
@@ -103,11 +117,12 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
   const createCut = async (force = false, override = null) => {
     const targetMinutes = override?.minutes ?? effectiveMinutes;
     const preferences = override?.preferences ?? interests;
+    const useSmooth = override ? !!override.smooth : smoothOn;
     if (!override && !validMinutes) return;
     if (busy) return;
     setBusy(true);
     setError(null);
-    if (!override) savePrefs({ minutes: targetMinutes, interests: preferences });
+    if (!override) savePrefs({ minutes: targetMinutes, interests: preferences, smooth });
     try {
       if (!hasTranscript) {
         setJob({ status: 'processing', stage: 'transcribing' });
@@ -123,6 +138,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           episodeTitle: episode.title,
           targetMinutes,
           preferences,
+          smooth: useSmooth,
           force,
         }),
       });
@@ -211,6 +227,27 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
         <div className="cut-hint">Remembered for your next cut. Leave blank to keep the episode's strongest material.</div>
       </div>
 
+      <label className={`cut-smooth ${smoothOption && !smoothOption.available ? 'unavailable' : ''}`}>
+        <input
+          type="checkbox"
+          checked={smoothOn}
+          disabled={busy || !smoothOption?.available}
+          onChange={(e) => setSmooth(e.target.checked)}
+        />
+        <span className="cut-smooth-text">
+          <span className="cut-smooth-title">Smooth transitions</span>
+          <span className="cut-hint">
+            Where a jump between clips would feel abrupt, Gemini writes a short bridge line and a clone of the
+            host's voice reads it. Joins are also levelled and faded so the edit sounds seamless.
+            {smoothOption?.available && smoothOption.detail && <> Voice: {smoothOption.detail} · <Link to="/voices">change</Link></>}
+            {smoothOption && !smoothOption.available && (
+              <> {smoothOption.detail ? `${smoothOption.detail}. ` : 'No voice model is set up. '}
+                <Link to="/voices">Set up voice models</Link></>
+            )}
+          </span>
+        </span>
+      </label>
+
       <div className="cut-actions">
         <button className="btn btn-primary" onClick={() => createCut(false)} disabled={!validMinutes || busy || !episode?.audioUrl}>
           {busy ? (
@@ -232,7 +269,10 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
         <div className="cut-result">
           <div className="cut-result-header">
             <div>
-              <div className="cut-result-title">{activeCut.targetMinutes}-minute cut · {formatTime(activeCut.duration)}</div>
+              <div className="cut-result-title">
+                {activeCut.targetMinutes}-minute cut · {formatTime(activeCut.duration)}
+                {activeCut.smooth && <span className="cut-badge">Smooth</span>}
+              </div>
               {activeCut.preferences && <div className="cut-result-prefs">“{activeCut.preferences}”</div>}
             </div>
             <div className="cut-result-buttons">
@@ -242,19 +282,28 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
               <a className="btn btn-sm btn-outline" href={`${activeCut.audioUrl}?download=1`}>Download</a>
               <button
                 className="btn btn-sm btn-outline"
-                onClick={() => createCut(true, { minutes: activeCut.targetMinutes, preferences: activeCut.preferences })}
+                onClick={() => createCut(true, { minutes: activeCut.targetMinutes, preferences: activeCut.preferences, smooth: activeCut.smooth })}
                 disabled={busy}
                 title="Ask Gemini for a fresh edit with the same length and preferences"
               >Redo</button>
             </div>
           </div>
           {activeCut.overview && <p className="cut-overview">{activeCut.overview}</p>}
+          {activeCut.warning && <p className="cut-warning">{activeCut.warning}</p>}
           <ol className="cut-clips">
-            {activeCut.clips.map((clip, i) => (
+            {activeCut.clips.map((clip, i) => clip.type === 'bridge' ? (
+              <li key={i} className="cut-clip cut-bridge" onClick={() => seekTo(clip.outStart, cutEpisode(activeCut), podcast)}>
+                <span className="segment-time">{formatTime(clip.outStart)}</span>
+                <span className="cut-clip-body">
+                  <span className="cut-bridge-text">“{clip.text}”</span>
+                  <span className="cut-clip-source">AI voice transition</span>
+                </span>
+              </li>
+            ) : (
               <li key={i} className="cut-clip" onClick={() => seekTo(clip.outStart, cutEpisode(activeCut), podcast)}>
                 <span className="segment-time">{formatTime(clip.outStart)}</span>
                 <span className="cut-clip-body">
-                  <span className="cut-clip-title">{clip.title || `Part ${i + 1}`}</span>
+                  <span className="cut-clip-title">{clip.title || 'Untitled section'}</span>
                   {clip.reason && <span className="cut-clip-reason">{clip.reason}</span>}
                   <span className="cut-clip-source">
                     from {formatTime(clip.start)}–{formatTime(clip.end)} of the original
@@ -272,7 +321,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           {otherCuts.map((c) => (
             <div key={c.cutId} className="cut-history-item">
               <button className="cut-history-open" onClick={() => setJob(c)}>
-                {c.targetMinutes} min · {formatTime(c.duration)}{c.preferences ? ` — ${c.preferences}` : ''}
+                {c.targetMinutes} min · {formatTime(c.duration)}{c.smooth ? ' · smooth' : ''}{c.preferences ? ` — ${c.preferences}` : ''}
               </button>
               <button className="refresh-btn" onClick={() => playEpisode(cutEpisode(c), podcast)} title="Play">▶</button>
               <button className="refresh-btn" onClick={() => removeCut(c)} title="Delete cut">✕</button>

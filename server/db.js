@@ -60,6 +60,7 @@ db.exec(`
     episode_title TEXT,
     target_minutes REAL NOT NULL,
     preferences TEXT,
+    smooth INTEGER DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'processing',
     stage TEXT,
     error TEXT,
@@ -67,6 +68,7 @@ db.exec(`
     clips TEXT,
     duration REAL,
     file_path TEXT,
+    warning TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
   CREATE INDEX IF NOT EXISTS idx_cuts_episode ON cuts(episode_id);

@@ -156,3 +156,28 @@ export function fitRanges(segments, picks, targetSec) {
 export function clipsDuration(clips) {
   return clips.reduce((sum, c) => sum + (c.end - c.start), 0) + Math.max(0, clips.length - 1) * CLIP_GAP_SEC;
 }
+
+/**
+ * Grow clips forward (continuing the speaker's thought, never into the next clip)
+ * until extraSec is used up. Used after spoken transitions are measured.
+ */
+export function extendClips(segments, clips, extraSec) {
+  let left = extraSec;
+  let grew = true;
+  const out = clips.map((c) => ({ ...c }));
+  while (left > 0 && grew) {
+    grew = false;
+    for (let i = 0; i < out.length && left > 0; i++) {
+      const next = out[i].endSegment + 1;
+      const limit = i < out.length - 1 ? out[i + 1].startSegment - 2 : segments.length - 1;
+      if (next > limit) continue;
+      const add = segments[next].end - segments[out[i].endSegment].end;
+      if (add > left) continue;
+      out[i].endSegment = next;
+      out[i].end = segments[next].end;
+      left -= add;
+      grew = true;
+    }
+  }
+  return out;
+}

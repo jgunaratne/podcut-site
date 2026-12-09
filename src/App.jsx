@@ -7,6 +7,7 @@ import SearchPage from './pages/SearchPage.jsx';
 import PodcastPage from './pages/PodcastPage.jsx';
 import FavoritesPage from './pages/FavoritesPage.jsx';
 import EpisodePage from './pages/EpisodePage.jsx';
+import VoiceModelsPage from './pages/VoiceModelsPage.jsx';
 
 const PlayerContext = createContext(null);
 export const usePlayer = () => useContext(PlayerContext);
@@ -186,6 +187,7 @@ function App() {
             <Route path="/podcast/:id" element={<PodcastPage />} />
             <Route path="/podcast/:podcastId/episode/:episodeId" element={<EpisodePage />} />
             <Route path="/favorites" element={<FavoritesPage />} />
+            <Route path="/voices" element={<VoiceModelsPage />} />
           </Routes>
         </main>
         <AudioPlayer />

@@ -36,41 +36,72 @@ export async function downloadAudio(audioUrl, tag = 'audio') {
   }
 }
 
-/**
- * Stitch clips into one MP3. Each clip is a separate seeked input so ffmpeg never
- * buffers the whole episode; short fades hide the joins and a little silence separates them.
- */
-export function renderCut(inputFile, clips, outFile) {
-  const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-  for (const c of clips) {
-    args.push('-ss', c.start.toFixed(3), '-to', c.end.toFixed(3), '-i', inputFile);
-  }
-  const fadeIn = 0.04;
-  const fadeOut = 0.12;
-  const parts = clips.map((c, i) => {
-    const dur = c.end - c.start;
-    const chain = [
-      'aresample=44100',
-      'aformat=sample_fmts=fltp:channel_layouts=stereo',
-      'asetpts=PTS-STARTPTS',
-      `afade=t=in:st=0:d=${fadeIn}`,
-      `afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut}`,
-    ];
-    if (i < clips.length - 1) chain.push(`apad=pad_dur=${CLIP_GAP_SEC}`);
-    return `[${i}:a]${chain.join(',')}[c${i}]`;
-  });
-  const concatIn = clips.map((_, i) => `[c${i}]`).join('');
-  const filter = `${parts.join(';')};${concatIn}concat=n=${clips.length}:v=0:a=1[out]`;
-  args.push('-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k', outFile);
+export const SMOOTH_GAP_SEC = 0.45;
 
+function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
     const proc = spawn(FFMPEG, args);
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
     proc.on('error', reject);
     proc.on('close', (code) => {
-      if (code === 0) resolve(outFile);
+      if (code === 0) resolve(stderr);
       else reject(new Error(`ffmpeg exited with ${code}: ${stderr.slice(-800)}`));
     });
   });
+}
+
+/** Duration of an audio file in seconds. */
+export async function probeDuration(file) {
+  const out = await runFfmpeg(['-hide_banner', '-i', file, '-f', 'null', '-']);
+  const matches = [...out.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)];
+  const m = matches[matches.length - 1] || out.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!m) throw new Error(`Could not read duration of ${file}`);
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+/** Cut a clean mono WAV voice sample (for cloning) out of the episode. */
+export function extractSample(inputFile, start, end, outFile) {
+  return runFfmpeg([
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-ss', start.toFixed(3), '-to', end.toFixed(3), '-i', inputFile,
+    '-af', 'highpass=f=70,loudnorm=I=-18:TP=-2:LRA=11', '-ac', '1', '-ar', '44100', outFile,
+  ]).then(() => outFile);
+}
+
+/**
+ * Stitch items into one MP3. Each item is { file, start?, end?, duration? } — an episode clip
+ * (file + range) or a whole generated file with its probed duration (a voice transition). Every item is its own
+ * seeked input so ffmpeg never buffers the whole episode.
+ *
+ * smooth: longer fades, a slightly longer pause, and per-item loudness levelling so
+ * cloned transition lines sit at the same volume as the real audio.
+ */
+export function renderCut(inputFile, items, outFile, { smooth = false, comment = '' } = {}) {
+  // Back-compat: plain clips { start, end } refer to inputFile.
+  const list = items.map((it) => (it.file ? it : { ...it, file: inputFile }));
+  const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+  for (const it of list) {
+    if (it.start != null && it.end != null) args.push('-ss', it.start.toFixed(3), '-to', it.end.toFixed(3));
+    args.push('-i', it.file);
+  }
+  const fadeIn = smooth ? 0.12 : 0.04;
+  const fadeOut = smooth ? 0.3 : 0.12;
+  const gap = smooth ? SMOOTH_GAP_SEC : CLIP_GAP_SEC;
+  const parts = list.map((it, i) => {
+    const chain = [];
+    if (smooth) chain.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+    chain.push('aresample=44100', 'aformat=sample_fmts=fltp:channel_layouts=stereo', 'asetpts=PTS-STARTPTS');
+    chain.push(`afade=t=in:st=0:d=${fadeIn}`);
+    const dur = it.duration ?? (it.end - it.start);
+    chain.push(`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut}`);
+    if (i < list.length - 1) chain.push(`apad=pad_dur=${gap}`);
+    return `[${i}:a]${chain.join(',')}[c${i}]`;
+  });
+  const concatIn = list.map((_, i) => `[c${i}]`).join('');
+  const filter = `${parts.join(';')};${concatIn}concat=n=${list.length}:v=0:a=1[out]`;
+  args.push('-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k');
+  if (comment) args.push('-metadata', `comment=${comment}`);
+  args.push(outFile);
+  return runFfmpeg(args).then(() => outFile);
 }
