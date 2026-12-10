@@ -245,6 +245,16 @@ ${transcript}`;
 const textOf = (segments, from, to) =>
   segments.slice(Math.max(0, from), Math.max(0, to) + 1).map((s) => String(s.text || '').trim()).join(' ');
 
+/** Like textOf, but marks who is talking whenever the transcript's speaker label changes. */
+function spokenText(segments, from, to) {
+  let last = null;
+  return segments.slice(Math.max(0, from), Math.max(0, to) + 1).map((s) => {
+    const label = s.speaker && s.speaker !== last ? `[${s.speaker}] ` : '';
+    last = s.speaker || last;
+    return label + String(s.text || '').trim();
+  }).join(' ');
+}
+
 const FIRST_PERSON = new Set(['i', "i'm", "i've", "i'd", "i'll", 'me', 'my', 'mine', 'myself',
   'we', "we're", "we've", "we'd", "we'll", 'us', 'our', 'ours', 'ourselves', "let's"]);
 
@@ -257,7 +267,7 @@ function speaksAsSelf(line) {
  * For smooth cuts: who the transition lines are read by, and clean stretches of them talking alone
  * for the voice to be based on. Needs only the transcript, so it runs alongside planning.
  */
-async function pickSpeaker({ segments, episodeTitle, podcastTitle, podcastAuthor }) {
+export async function pickSpeaker({ segments, episodeTitle, podcastTitle, podcastAuthor }) {
   const hasLabels = segments.some((seg) => seg.speaker);
   const prompt = `You are preparing an edited, shortened version of a podcast episode. Short linking lines will be
 read between its clips in a cloned voice; choose whose voice, and where to sample it.
@@ -312,50 +322,69 @@ ${buildIndexedTranscript(segments, undefined, { speakers: hasLabels })}`;
     .flatMap((n) => String(n || '').split(/\s+/))
     .map((w) => w.replace(/[^\p{L}'-]/gu, '').toLowerCase())
     .filter((w) => w.length > 2 && !NOT_NAMES.has(w));
-  return { mainSpeaker: plan.mainSpeaker || '', role: plan.mainSpeakerRole || 'host', otherNames, names, samples };
+  return { mainSpeaker: plan.mainSpeaker || '', role: plan.mainSpeakerRole || 'host', label, otherNames, names, samples };
 }
 
 /**
  * Second pass for smooth cuts, once the clips are chosen: decide which joins need a spoken bridge
- * and write each as a neutral, third-person narrator line. Sees only the text around each join,
- * so a fast model handles it; every line is then fact-checked against the transcript.
+ * and write each as a short, natural segue in a neutral third person. Sees only the text around
+ * each join, so a fast model handles it; every line is then fact-checked against the transcript.
  */
-async function writeTransitions({ segments, clips, speaker, overview, episodeTitle, podcastTitle, podcastAuthor }) {
+export async function writeTransitions({ segments, clips, speaker, overview, episodeTitle, podcastTitle, podcastAuthor }) {
   const joins = clips.slice(1).map((clip, k) => {
     const prev = clips[k];
     const skipped = textOf(segments, prev.endSegment + 1, clip.startSegment - 1);
-    return `JOIN before clip ${k + 1} (${formatTime(prev.end)} → ${formatTime(clip.start)}, ${formatTime(clip.start - prev.end)} skipped)
-  Previous clip: ${prev.title || '(untitled)'}
-  End of previous clip: "…${textOf(segments, prev.endSegment - 3, prev.endSegment).slice(-400)}"
-  Skipped material (excerpt): "${skipped.slice(0, 1200)}${skipped.length > 1200 ? '…' : ''}"
-  Next clip: ${clip.title || '(untitled)'}
-  Start of next clip: "${textOf(segments, clip.startSegment, clip.startSegment + 3).slice(0, 400)}…"`;
+    return `JOIN before clip ${k + 1} (${formatTime(clip.start - prev.end)} of the original skipped)
+  Previous clip (${prev.title || 'untitled'}) ends: "…${spokenText(segments, prev.endSegment - 3, prev.endSegment).slice(-500)}"
+  Skipped (excerpt): "${skipped.slice(0, 1200)}${skipped.length > 1200 ? '…' : ''}"
+  Next clip (${clip.title || 'untitled'}) begins: "${spokenText(segments, clip.startSegment, clip.startSegment + 4).slice(0, 600)}…"`;
   }).join('\n\n');
 
+  // A narrator in every gap makes the edit sound like a summary; keep the voice for the real jumps.
+  const maxLines = Math.max(1, Math.round((clips.length - 1) / 3));
   const who = speaker.mainSpeaker
     ? `${speaker.mainSpeaker}${speaker.otherNames.length ? ` (also called ${speaker.otherNames.join(', ')})` : ''}`
     : 'the show\'s host';
-  const prompt = `You are finishing an edited, shortened version of a podcast episode so it sounds seamless.
-The edit keeps ${clips.length} clips from the original; the joins between them are listed below.
+  const prompt = `You are the editor of a shortened version of a podcast episode. It plays ${clips.length} clips of the original
+back to back. Where the jump between two clips would leave a listener lost, a short spoken line plays in the gap,
+read in the voice of ${who} — the MAIN SPEAKER${speaker.label ? `, labelled [${speaker.label}] in the excerpts` : ''}. Write those
+lines so the edit sounds like one continuous show: the way a good radio host carries a listener from one moment
+to the next, not the way a table of contents lists chapters.
 
 PODCAST: ${podcastTitle || 'Unknown'}${podcastAuthor ? ` (by ${podcastAuthor})` : ''}
 EPISODE: ${episodeTitle || 'Untitled'}
 ${overview ? `WHAT THE EDIT COVERS: ${overview}\n` : ''}
-The lines are read in the voice of ${who}, called the MAIN SPEAKER below.
+WHAT A GOOD LINE SOUNDS LIKE
+- A complete sentence someone would actually say out loud — never a heading or caption.
+  Caption (wrong): "A medical emergency involving their newborn son."
+  Spoken (right): "Then their son arrived, and he needed surgery." (only if the next clip says so)
+- It hands off into the next clip's first words, so they make sense straight away: if a different person starts
+  talking, say who it is; if the clip opens with "he", "that" or "so", give what it refers to. It can lean on what
+  was just heard ("That was before Maya ever went back to school.") so the listener feels the thread continue.
+- Plain and conversational: everyday words, contractions, first names once someone has been introduced.
+  No academic, press-release or caption wording: not "the broader economic and human toll", "remains a critical
+  focus", "provided a platform", and none of the caption verbs "shares", "discusses", "explains", "talks about",
+  "reflects on", "weighs in on", "opens up about".
+- 6–18 words.
+- Read all your lines in order, as a listener hears them, before answering: no two may begin the same way, and
+  stock signposts — "Next", "Up next", "First", "First up", "Finally", "Later", "Turning to", "Shifting to",
+  "Moving on", "Looking ahead", "In a follow-up" — may appear at most once in the whole edit.
+  Wrong: "Next, Maya on food." / "Next, Dev on his accounts." / "Next, their plans."
+  Right: "Food is where Maya's caution shows most." / "Dev's own habits go back to childhood." / "So what happens over the next five years?"
+  (each only if the next clip itself says it)
+  Vary the shape too: a question now and then works well, but don't make every line one.
 
-For each join decide whether a listener would be confused or jolted by the jump. If so, write ONE short
-line (6–20 words) to play before the next clip. Because it is heard in the main speaker's own voice, it
-must never mention the main speaker at all — not by name, not as "the host", not as he/she — and never use
-first-person words (I, me, my, we, us, our, let's). Talk about the topic, or about the other people by name,
-e.g. "Next: why separate accounts left Sabrina afraid to spend." or "Two months later, an update from Chris and Sabrina."
-Rules, all mandatory:
-- Signpost the topic of the next clip; don't summarise it. Do NOT add facts, opinions, claims, quotes or
-  jokes. No numbers, amounts, dates or time spans ("two months later", "$2,000") unless the next clip
-  itself says them word for word.
-- Never put words in anyone's mouth or paraphrase them as if quoting.
+STRICT LIMITS — the line is heard in a real person's voice:
+- Never mention the main speaker in any way — not by name, not as "the host", not as he/she — and never use
+  first-person words (I, me, my, we, us, our, let's).
+- State nothing the excerpts don't: no facts, opinions, claims, quotes or jokes of your own. No numbers, amounts,
+  dates or time spans unless the next clip says them word for word. A question that the next clip goes on to
+  answer is a good way to stay accurate.
+- Never put words in anyone's mouth or paraphrase them as if quoting — no "X says…", "X admits…", "according to X".
 - No mention of editing, cutting, AI or "this version".
-- If the join already flows naturally, return an empty string for it. Most joins should stay empty;
-  only bridge real topic jumps.
+- If the join already flows — the next clip carries on the same thread, or its own opening sets itself up —
+  return "" for it. Write AT MOST ${maxLines} line${maxLines === 1 ? '' : 's'} in total, for the joins where a listener
+  would be most lost; every other join gets "".
 Return one entry per join, with "before" set to the clip number after the join.
 
 JOINS:
@@ -363,7 +392,7 @@ ${joins}`;
 
   const plan = await generateJSON({
     model: MODELS.joins, label: 'cut transitions',
-    input: prompt, schema: JOINS_SCHEMA, config: { temperature: 0.4 },
+    input: prompt, schema: JOINS_SCHEMA, config: { temperature: 0.6 },
   });
 
   // Lines play in the main speaker's voice, so they must not mention that person or say "I"/"we".
@@ -382,6 +411,12 @@ ${joins}`;
       continue;
     }
     lines.set(i, line);
+  }
+  // Over budget anyway: keep the lines at the biggest jumps in the original.
+  if (lines.size > maxLines) {
+    const jump = (i) => clips[i].start - clips[i - 1].end;
+    const keep = new Set([...lines.keys()].sort((a, b) => jump(b) - jump(a)).slice(0, maxLines));
+    for (const i of [...lines.keys()]) if (!keep.has(i)) lines.delete(i);
   }
   await dropUnsupported(lines, segments, clips);
   return lines;
