@@ -53,7 +53,8 @@ export function runFfmpeg(args) {
 
 /** Duration of an audio file in seconds. */
 export async function probeDuration(file) {
-  const out = await runFfmpeg(['-hide_banner', '-i', file, '-f', 'null', '-']);
+  // -vn etc.: embedded cover art is a one-frame video stream whose progress time stays at 0.
+  const out = await runFfmpeg(['-hide_banner', '-i', file, '-vn', '-sn', '-dn', '-f', 'null', '-']);
   const matches = [...out.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)];
   const m = matches[matches.length - 1] || out.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
   if (!m) throw new Error(`Could not read duration of ${file}`);
