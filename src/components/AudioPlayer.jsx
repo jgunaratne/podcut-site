@@ -101,7 +101,7 @@ function AudioPlayer() {
   return (
     <div className={`audio-player ${currentEpisode ? 'visible' : ''}`}>
       {podcastMeta?.image && (
-        <img src={podcastMeta.image} alt="" className="player-art" />
+        <img src={podcastMeta.image} alt="" className="player-art" referrerPolicy="no-referrer" />
       )}
       <div className="player-info">
         <div className="player-title">{currentEpisode?.title || ''}</div>

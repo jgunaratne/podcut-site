@@ -10,6 +10,7 @@ function PodcastCard({ podcast }) {
         src={podcast.artworkUrl600}
         alt={podcast.collectionName}
         className="podcast-card-art"
+        referrerPolicy="no-referrer"
         loading="lazy"
       />
       <div className="podcast-card-info">

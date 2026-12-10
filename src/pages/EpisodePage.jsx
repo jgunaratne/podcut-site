@@ -29,7 +29,9 @@ function EpisodePage() {
       try {
         const res = await fetch(`/api/podcast/${podcastId}?feedUrl=${encodeURIComponent(feedUrl)}&art=${encodeURIComponent(artworkUrl || '')}&artist=${encodeURIComponent(artistName || '')}&name=${encodeURIComponent(podcastName || '')}`);
         const data = await res.json();
-        if (!data.image && artworkUrl) data.image = artworkUrl;
+        // Prefer Apple's artwork: feed images are often huge or hotlink-protected
+        // (e.g. This American Life returns 403 to other sites' Referer).
+        if (artworkUrl) data.image = artworkUrl;
         if (!data.author && artistName) data.author = artistName;
         if (!data.title && podcastName) data.title = podcastName;
         setPodcast(data);
@@ -177,6 +179,7 @@ function EpisodePage() {
             src={podcast?.image || artworkUrl}
             alt={podcast?.title}
             className="episode-detail-art"
+            referrerPolicy="no-referrer"
           />
           <div className="episode-detail-info">
             <div className="episode-detail-date">{formatDate(episode.pubDate)}</div>
