@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, createContext, useContext, useCallback } from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/Navbar.jsx';
 import AudioPlayer from './components/AudioPlayer.jsx';
 import ToastContainer from './components/ToastContainer.jsx';
@@ -118,7 +118,7 @@ function App() {
     if (!resume) {
       addToast({
         type: 'info',
-        title: 'Transcription started',
+        title: 'Transcribing…',
         message: episode.title,
         duration: 4000,
       });
@@ -138,7 +138,7 @@ function App() {
           });
           addToast({
             type: 'success',
-            title: 'Transcription ready',
+            title: 'Transcript ready',
             message: episode.title,
           });
           return data;
@@ -174,7 +174,7 @@ function App() {
         // If completed immediately (cached result)
         if (res.status === 200) {
           const data = await res.json();
-          addToast({ type: 'success', title: 'Transcription complete', message: episode.title });
+          addToast({ type: 'success', title: 'Transcript ready', message: episode.title });
           return data;
         }
       }
@@ -188,7 +188,7 @@ function App() {
         const data = await pollRes.json();
 
         if (data.status === 'completed') {
-          addToast({ type: 'success', title: 'Transcription complete', message: episode.title });
+          addToast({ type: 'success', title: 'Transcript ready', message: episode.title });
           return data;
         }
         if (data.status === 'failed') {
@@ -201,7 +201,7 @@ function App() {
       console.error('Transcription error:', err);
       addToast({
         type: 'error',
-        title: 'Transcription failed',
+        title: 'The transcript couldn\'t be made',
         message: `${episode.title} — ${err.message}`,
       });
       return null;
@@ -229,7 +229,8 @@ function App() {
             <Route path="/podcast/:id" element={<PodcastPage />} />
             <Route path="/podcast/:podcastId/episode/:episodeId" element={<EpisodePage />} />
             <Route path="/favorites" element={<FavoritesPage />} />
-            <Route path="/voices" element={<VoiceModelsPage />} />
+            <Route path="/settings" element={<VoiceModelsPage />} />
+            <Route path="/voices" element={<Navigate to="/settings" replace />} />
           </Routes>
         </main>
         <AudioPlayer />

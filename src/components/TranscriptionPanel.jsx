@@ -187,14 +187,11 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
             <span className="spinner spinner-sm" />
             Transcribing…
           </h4>
-          <span className="meta">This may take a few minutes for long episodes</span>
+          <span className="meta">Usually a minute or two. You can leave this page.</span>
         </div>
         <div className="transcription-content" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-          <p>{stage || 'Starting transcription…'}</p>
-          <JobProgress progress={prog} label="Transcription progress" />
-          <p style={{ marginTop: '12px', fontSize: '12px' }}>
-            Uses the GPU server when it is available, otherwise Gemini transcribes the audio directly.
-          </p>
+          <p>{stage || 'Getting started…'}</p>
+          <JobProgress progress={prog} label="Transcript progress" />
         </div>
       </div>
     );
@@ -218,9 +215,9 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="var(--accent-primary)" strokeWidth="1.8" strokeLinecap="round">
             <path d="M3 5h14M3 10h10M3 15h12" />
           </svg>
-          Transcription
+          Transcript
           {onRefreshTranscription && (
-            <button className="refresh-btn" onClick={onRefreshTranscription} title="Regenerate transcription">
+            <button className="refresh-btn" onClick={onRefreshTranscription} title="Make the transcript again" aria-label="Make the transcript again">
               <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M17.65 6.35A7.96 7.96 0 0010 2a8 8 0 108 8" />
                 <path d="M18 2v5h-5" />
@@ -229,9 +226,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           )}
         </h4>
         <span className="meta">
-          {transcription.language && `Language: ${transcription.language}`}
-          {transcription.duration && ` · ${formatTime(transcription.duration)}`}
-          {transcription.processing_time && ` · Processed in ${transcription.processing_time.toFixed(1)}s`}
+          Click any line to play from there
         </span>
       </div>
       <div className="transcription-tabs">
@@ -239,13 +234,13 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           className={`transcription-tab ${view === 'segments' ? 'active' : ''}`}
           onClick={() => setView('segments')}
         >
-          Timestamped
+          With times
         </button>
         <button
           className={`transcription-tab ${view === 'full' ? 'active' : ''}`}
           onClick={() => setView('full')}
         >
-          Full Text
+          Plain text
         </button>
         <button
           className={`transcription-tab ${view === 'summary' ? 'active' : ''}`}
@@ -254,7 +249,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
             if (!summary && !summarizing) handleSummarize();
           }}
         >
-          {summarizing ? 'Summarizing…' : 'Summarize'}
+          {summarizing ? 'Writing summary…' : 'Summary'}
         </button>
       </div>
       <div className="transcription-content">
@@ -269,26 +264,26 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           <div className="summary-content">
             {summarizing && (
               <div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-                <p>Generating summary with Gemini…</p>
+                <p>Writing a summary…</p>
                 <JobProgress label="Summary progress" startedAt={summaryJob?.startedAt} etaSec={summaryJob?.etaSec} />
               </div>
             )}
             {summaryError && (
               <div className="summary-error">
-                <p>Failed to generate summary: {summaryError}</p>
+                <p>The summary couldn't be made: {summaryError}</p>
                 <button className="btn btn-sm btn-outline" onClick={() => { setSummaryError(null); handleSummarize(); }}>
-                  Retry
+                  Try again
                 </button>
               </div>
             )}
             {summary && (
               <div className="summary-body">
-                  <button className="refresh-btn summary-refresh-btn" onClick={() => handleSummarize(true)} title="Regenerate summary">
+                  <button className="refresh-btn summary-refresh-btn" onClick={() => handleSummarize(true)} title="Write the summary again">
                     <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M17.65 6.35A7.96 7.96 0 0010 2a8 8 0 108 8" />
                       <path d="M18 2v5h-5" />
                     </svg>
-                    Refresh
+                    Write again
                   </button>
                 {renderMarkdown(summary)}
               </div>
@@ -296,7 +291,7 @@ function TranscriptionPanel({ transcription, loading, onClose, episode, podcast,
           </div>
         ) : (
           <div className="transcription-full-text">
-            {transcription.text || 'No transcription text available.'}
+            {transcription.text || 'No text in this transcript.'}
           </div>
         )}
       </div>

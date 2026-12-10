@@ -1390,6 +1390,53 @@ button { font-family: inherit; }
 .voice-footnote { margin-top: 24px; font-size: 13px; color: var(--text-muted); line-height: 1.5; }
 
 /* ── Responsive ── */
+/* ── Simpler layout: one main action per page ── */
+.btn-quiet { background: none; color: var(--text-secondary); }
+.btn-quiet:hover:not(:disabled) { background: var(--bg-input); color: var(--danger); }
+.cut-actions { flex-direction: column; align-items: flex-start; gap: 8px; }
+.cut-actions .btn-lg { min-width: 260px; }
+.cut-field > .cut-label, .cut-field > label.cut-label { font-size: 15px; color: var(--text-primary); }
+.cut-optional { margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+.cut-result-meta { margin-top: 3px; font-size: 13px; color: var(--text-secondary); }
+.cut-parts { margin-top: 14px; }
+.cut-parts > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent-primary);
+  list-style: none;
+}
+.cut-parts > summary::-webkit-details-marker { display: none; }
+.cut-parts > summary::before { content: '›'; display: inline-block; font-size: 18px; transition: transform var(--transition-fast); }
+.cut-parts[open] > summary::before { transform: rotate(90deg); }
+.cut-parts:not([open]) .cut-optional { display: none; }
+.voice-page-title { margin-bottom: 20px; }
+.cut-history-item { gap: 8px; padding: 4px 6px; }
+
+.episode-detail-section-intro { margin: -6px 4px 14px; font-size: 15px; color: var(--text-secondary); }
+.episode-detail-main .cut-panel { box-shadow: 0 0 0 1.5px var(--accent-tint), var(--shadow-card); }
+.episode-detail-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-card);
+  font-size: 15px;
+  color: var(--text-secondary);
+}
+
+.episode-list-hint { margin: -4px 4px 12px; font-size: 14px; color: var(--text-secondary); }
+.episode-shorten { flex-shrink: 0; }
+
+.voice-section-title { margin: 8px 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+
 @media (max-width: 900px) {
   .player-volume { display: none; }
   .player-info { width: 150px; }
@@ -1425,6 +1472,7 @@ button { font-family: inherit; }
   .episode-actions { width: 100%; padding-left: 52px; }
   .transcription-tab { min-width: 0; }
   .cut-chips { width: 100%; }
+  .cut-actions .btn-lg { width: 100%; min-width: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

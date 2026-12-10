@@ -74,33 +74,31 @@ function VoiceModelsPage() {
   return (
     <div className="page-container">
       <div className="voice-page">
-        <h1 className="voice-page-title">Voice models</h1>
-        <p className="voice-page-intro">
-          Smart Cut can add short spoken transitions between clips, read in a clone of the podcast's main
-          speaker. Install an open voice-cloning model on your GPU computer and pick the one to use. When the GPU
-          computer isn't available, Gemini reads them in a similar-sounding designed voice instead.
-        </p>
+        <h1 className="voice-page-title">Settings</h1>
 
         <div className="voice-setup engine-card">
-          <h3>Where the work runs</h3>
-          <EngineToggle kind="transcribe" label="Transcription" />
-          <EngineToggle kind="voice" label="Transition voice" />
+          <h3>Where the work happens</h3>
+          <EngineToggle kind="transcribe" label="Transcripts" />
+          <EngineToggle kind="voice" label="Spoken links" />
           <p>
-            <strong>Transcription</strong>: the GPU computer runs speech-to-text locally (when a GPU transcription
-            server is set up); Gemini transcribes the audio in the cloud.
-            <br />
-            <strong>Transition voice</strong>: the GPU computer clones the podcast's main speaker with an open model;
-            Gemini reads the lines in a designed voice that resembles them.
-            <br />
-            Either way, if the GPU computer is offline Gemini steps in automatically.
+            <strong>GPU computer</strong> runs on your own computer with a graphics card: private, and no cloud costs.
+            Its voice is a close copy of the host. <strong>Gemini</strong> runs in Google's cloud and always works;
+            its voice sounds similar to the host but isn't a copy.
+            If your GPU computer is off, Gemini takes over automatically.
           </p>
         </div>
+
+        <h2 className="voice-section-title">Voices for spoken links</h2>
+        <p className="voice-page-intro">
+          Spoken links are read in a copy of the host's voice. Install a voice model on your GPU computer
+          and choose the one to use.
+        </p>
 
         {error && <div className="voice-error">{error}</div>}
 
         {data && !data.configured && (
           <div className="voice-setup">
-            <h3>Connect a voice server</h3>
+            <h3>Connect your GPU computer</h3>
             <ol>
               <li>On the machine with the GPU, run <code>voice-server/start.sh</code> from this repo.</li>
               <li>Set <code>VOICE_CLONE_SERVER=http://&lt;that-machine&gt;:8002</code> in PodCut's <code>.env</code> and restart the API.</li>
@@ -108,16 +106,16 @@ function VoiceModelsPage() {
             </ol>
             <p>
               {data.provider === 'elevenlabs'
-                ? 'ElevenLabs is configured, so smooth transitions already work without a local model.'
+                ? 'ElevenLabs is set up, so spoken links already work without a local model.'
                 : data.provider === 'gemini'
-                  ? 'Until then, smooth transitions use a Gemini-designed voice that resembles the host. Or set ELEVENLABS_API_KEY for ElevenLabs voice cloning.'
+                  ? 'Until then, spoken links use a Gemini voice that sounds similar to the host. Or set ELEVENLABS_API_KEY to use ElevenLabs.'
                   : 'Or set ELEVENLABS_API_KEY to use ElevenLabs voice cloning instead.'}
             </p>
           </div>
         )}
 
         {data?.configured && data.provider === 'elevenlabs' && (
-          <div className="voice-note">TRANSITION_VOICE is set to ElevenLabs, so local models are installed but not used.</div>
+          <div className="voice-note">Spoken links are set to use ElevenLabs (TRANSITION_VOICE), so these models aren't used.</div>
         )}
 
         <div className="voice-grid">
@@ -175,7 +173,7 @@ function VoiceModelsPage() {
                   )}
                   {e.status !== 'not_installed' && !e.fixed && (
                     <button className="btn btn-sm btn-outline" onClick={() => toggleLog(e.id)}>
-                      {logs[e.id] != null ? 'Hide log' : 'Install log'}
+                      {logs[e.id] != null ? 'Hide details' : 'Show details'}
                     </button>
                   )}
                 </div>
@@ -187,9 +185,9 @@ function VoiceModelsPage() {
 
         {data?.configured && (
           <p className="voice-footnote">
-            Each model downloads its weights the first time it's activated, which can take several minutes.
-            Only one model is loaded at a time. Use transitions on podcasts for your own listening, and don't
-            share audio that puts words in a real person's voice without their consent.
+            A model downloads the first time you use it, which can take several minutes. Only one runs at a time.
+            Keep versions with spoken links for your own listening: don't share audio that puts words in a real
+            person's voice without their permission.
           </p>
         )}
       </div>

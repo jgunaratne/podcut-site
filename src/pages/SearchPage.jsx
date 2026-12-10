@@ -58,8 +58,8 @@ function SearchPage() {
     <div className="page-container">
       {!searched && (
         <div className="search-hero">
-          <h2>Discover Podcasts</h2>
-          <p>Search millions of podcasts, listen to episodes, and get AI-powered transcriptions.</p>
+          <h2>Make any podcast shorter</h2>
+          <p>Find a show, pick an episode, and get a 5, 10 or 20-minute version with the best parts.</p>
         </div>
       )}
       <div className="search-bar-wrapper">
@@ -70,8 +70,9 @@ function SearchPage() {
         <input
           type="text"
           className="search-bar"
-          placeholder="Search podcasts…"
+          placeholder="Search for a podcast by name"
           value={query}
+          aria-label="Search for a podcast"
           onChange={(e) => setQuery(e.target.value)}
           autoFocus
         />
@@ -84,7 +85,7 @@ function SearchPage() {
 
       {browsing && recent.length > 0 && (
         <section className="home-section">
-          <h3 className="home-section-title">Recently viewed</h3>
+          <h3 className="home-section-title">Pick up where you left off</h3>
           <div className="podcast-grid">
             {recent.map((podcast) => (
               <PodcastCard key={podcast.collectionId} podcast={podcast} />
@@ -95,10 +96,10 @@ function SearchPage() {
 
       {browsing && (
         <section className="home-section">
-          <h3 className="home-section-title">Top podcasts</h3>
+          <h3 className="home-section-title">Popular right now</h3>
           {topFailed && (
             <div className="home-section-error">
-              Couldn't load the top podcasts from Apple.
+              Couldn't load popular podcasts.
               <button className="btn btn-sm btn-outline" onClick={loadTop}>Try again</button>
             </div>
           )}
@@ -131,8 +132,8 @@ function SearchPage() {
             <circle cx="35" cy="35" r="22" />
             <path d="M50 50l18 18" />
           </svg>
-          <h3>No podcasts found</h3>
-          <p>Try a different search term</p>
+          <h3>No podcasts match “{query.trim()}”</h3>
+          <p>Check the spelling, or try the show's name or host.</p>
         </div>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import PodcastCard from '../components/PodcastCard.jsx';
 
 function FavoritesPage() {
@@ -23,7 +24,7 @@ function FavoritesPage() {
   return (
     <div className="page-container">
       <div className="favorites-header">
-        <h2>Your Favorites</h2>
+        <h2>Favorites</h2>
         <p>{favorites.length} podcast{favorites.length !== 1 ? 's' : ''} saved</p>
       </div>
 
@@ -49,7 +50,8 @@ function FavoritesPage() {
             <path d="M40 57.5l-5.6-5.2C21.5 40.8 14 34 14 25.8 14 19.2 19 14.5 25.5 14.5c3.8 0 7.4 1.8 9.8 4.5l4.7 5 4.7-5c2.4-2.7 6-4.5 9.8-4.5C61 14.5 66 19.2 66 25.8c0 8.2-7.5 15-20.4 26.5L40 57.5z" />
           </svg>
           <h3>No favorites yet</h3>
-          <p>Search for podcasts and add them to your favorites</p>
+          <p>Open a podcast and tap Add to favorites to keep it here.</p>
+          <Link to="/" className="btn btn-primary">Find a podcast</Link>
         </div>
       )}
     </div>

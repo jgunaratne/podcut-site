@@ -2,17 +2,17 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
 import JobProgress from './JobProgress.jsx';
-import EngineToggle from './EngineToggle.jsx';
 
 const PRESETS = [5, 10, 15, 20, 30, 45, 60];
 const PREFS_KEY = 'podcut-cut-prefs';
 const STAGE_LABEL = {
-  queued: 'Queued…',
-  planning: 'Gemini is picking the best parts…',
-  downloading: 'Fetching the episode audio…',
-  transitions: 'Writing transitions between clips…',
-  voice: 'Recording transitions in the host’s voice…',
-  rendering: 'Editing the new audio file…',
+  queued: 'Getting started…',
+  transcribing: 'Transcribing the episode…',
+  downloading: 'Getting the audio…',
+  planning: 'Choosing the best parts…',
+  transitions: 'Writing the spoken links…',
+  voice: 'Recording the spoken links…',
+  rendering: 'Putting it together…',
 };
 
 const loadPrefs = () => {
@@ -112,7 +112,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
         if (data.status === 'processing') return poll(cutId);
         setBusy(false);
         if (data.status === 'completed') {
-          addToast({ type: 'success', title: `${data.targetMinutes}-min cut ready`, message: episode.title });
+          addToast({ type: 'success', title: `Your ${data.targetMinutes}-minute version is ready`, message: episode.title });
           refreshCuts();
         } else if (data.status === 'failed') {
           setError(data.error || 'Cut failed');
@@ -179,7 +179,7 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
 
   const cutEpisode = (cut) => ({
     id: `cut-${cut.cutId}`,
-    title: `${episode.title} · ${cut.targetMinutes}-min cut`,
+    title: `${episode.title} · ${cut.targetMinutes}-min version`,
     audioUrl: cut.audioUrl,
     audioType: 'audio/mpeg',
   });
@@ -193,10 +193,13 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
   const activeCut = job?.status === 'completed' ? job : cuts[0];
   const otherCuts = cuts.filter((c) => c.cutId !== activeCut?.cutId);
 
+  const minutesLabel = validMinutes ? `${effectiveMinutes}-minute` : '';
+  const playingCut = (cut) => currentEpisode?.id === `cut-${cut.cutId}`;
+
   return (
     <div className="cut-panel">
       <div className="cut-field">
-        <label className="cut-label">Length</label>
+        <div className="cut-label">How long should it be?</div>
         <div className="cut-chips">
           {PRESETS.map((m) => (
             <button
@@ -215,35 +218,38 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
               min="1"
               max={Number.isFinite(maxMinutes) ? maxMinutes : undefined}
               step="0.5"
-              placeholder="Custom"
+              placeholder="Other"
               value={customMinutes}
               disabled={busy}
               onChange={(e) => setCustomMinutes(e.target.value)}
-              aria-label="Custom length in minutes"
+              aria-label="Other length, in minutes"
             />
             <span>min</span>
           </div>
         </div>
         {episodeDuration > 0 && (
           <div className="cut-hint">
-            Full episode is {formatTime(episodeDuration)}
-            {!validMinutes && customMinutes !== '' && ` — choose between 1 and ${maxMinutes} minutes`}
+            {!validMinutes && customMinutes !== ''
+              ? `Pick a length between 1 and ${maxMinutes} minutes.`
+              : `The full episode is ${formatTime(episodeDuration)}.`}
           </div>
         )}
       </div>
 
       <div className="cut-field">
-        <label className="cut-label" htmlFor="cut-interests">What do you want from it?</label>
+        <label className="cut-label" htmlFor="cut-interests">
+          Anything to focus on? <span className="cut-optional">Optional</span>
+        </label>
         <textarea
           id="cut-interests"
           className="cut-textarea"
           rows={2}
-          placeholder="e.g. Focus on the AI hardware discussion and any investing takeaways. Skip the personal stories."
+          placeholder="For example: keep the parts about money, skip the personal stories"
           value={interests}
           disabled={busy}
           onChange={(e) => setInterests(e.target.value)}
         />
-        <div className="cut-hint">Remembered for your next cut. Leave blank to keep the episode's strongest material.</div>
+        <div className="cut-hint">Leave it blank to keep the best parts of the whole episode.</div>
       </div>
 
       <label className={`cut-smooth ${smoothOption && !smoothOption.available ? 'unavailable' : ''}`}>
@@ -254,104 +260,113 @@ function CutPanel({ episode, podcast, transcription, episodeDuration, ensureTran
           onChange={(e) => setSmooth(e.target.checked)}
         />
         <span className="cut-smooth-text">
-          <span className="cut-smooth-title">Smooth transitions</span>
+          <span className="cut-smooth-title">Add spoken links between parts</span>
           <span className="cut-hint">
-            Where a jump between clips would feel abrupt, a short line signposts what comes next, read in the
-            host's voice (or the main speaker's, if the show has no host). Joins are also levelled and faded so the edit sounds seamless.
-            {smoothOption?.available && smoothOption.detail && <> Voice: {smoothOption.detail} · <Link to="/voices">voice settings</Link></>}
-            {smoothOption && !smoothOption.available && (
-              <> {smoothOption.detail ? `${smoothOption.detail}. ` : 'No voice model is set up. '}
-                <Link to="/voices">Set up voice models</Link></>
+            {smoothOption && !smoothOption.available ? (
+              <>Not available right now. <Link to="/settings">Set up a voice in Settings</Link></>
+            ) : (
+              <>A short line in the host's voice introduces each new part, so it flows like one show. Made with an AI voice. Takes a little longer.</>
             )}
           </span>
         </span>
       </label>
 
-      <div className="cut-engine">
-        <EngineToggle kind="voice" label="Transition voice" disabled={busy || !smoothOn} />
-      </div>
-
       <div className="cut-actions">
-        <button className="btn btn-primary" onClick={() => createCut(false)} disabled={!validMinutes || busy || !episode?.audioUrl}>
+        <button className="btn btn-primary btn-lg" onClick={() => createCut(false)} disabled={!validMinutes || busy || !episode?.audioUrl}>
           {busy ? (
-            <><span className="spinner spinner-sm" /> {STAGE_LABEL[job?.stage] || (job?.stage === 'transcribing' ? 'Transcribing first…' : 'Working…')}</>
+            <><span className="spinner spinner-sm" /> {STAGE_LABEL[job?.stage] || 'Working…'}</>
           ) : (
             <>
               <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="M7 6.5L17 15M7 13.5L17 5" />
               </svg>
-              {hasTranscript ? `Create ${validMinutes ? effectiveMinutes : '–'}-min cut` : `Transcribe & create ${validMinutes ? effectiveMinutes : '–'}-min cut`}
+              {validMinutes ? `Make ${minutesLabel} version` : 'Make short version'}
             </>
           )}
         </button>
+        {!busy && !hasTranscript && (
+          <div className="cut-hint">The first time takes a little longer: the episode is transcribed first.</div>
+        )}
+        {busy && <div className="cut-hint">You can leave this page. It keeps going, and it'll be here when you come back.</div>}
       </div>
 
-      {busy && job?.status === 'processing' && job.stage !== 'transcribing' && (
-        <JobProgress progress={job.progress} label="Cut progress" />
+      {busy && job?.status === 'processing' && (
+        <JobProgress progress={job.progress} label="Progress" />
       )}
 
-      {error && <div className="summary-error"><p>{error}</p></div>}
+      {error && <div className="summary-error"><p>Something went wrong: {error}</p></div>}
 
       {activeCut && (
         <div className="cut-result">
           <div className="cut-result-header">
             <div>
-              <div className="cut-result-title">
-                {activeCut.targetMinutes}-minute cut · {formatTime(activeCut.duration)}
-                {activeCut.smooth && <span className="cut-badge">Smooth</span>}
+              <div className="cut-result-title">Your {activeCut.targetMinutes}-minute version</div>
+              <div className="cut-result-meta">
+                {formatTime(activeCut.duration)} long{activeCut.smooth ? ' · with spoken links' : ''}
+                {activeCut.preferences && <> · focus: “{activeCut.preferences}”</>}
               </div>
-              {activeCut.preferences && <div className="cut-result-prefs">“{activeCut.preferences}”</div>}
             </div>
             <div className="cut-result-buttons">
               <button className="btn btn-sm btn-primary" onClick={() => playEpisode(cutEpisode(activeCut), podcast)}>
-                {currentEpisode?.id === `cut-${activeCut.cutId}` ? 'Playing' : 'Play cut'}
+                {playingCut(activeCut) ? 'Playing' : (
+                  <><svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path d="M6 3.5v13l11-6.5L6 3.5z" /></svg> Play</>
+                )}
               </button>
               <a className="btn btn-sm btn-outline" href={`${activeCut.audioUrl}?download=1`}>Download</a>
               <button
                 className="btn btn-sm btn-outline"
                 onClick={() => createCut(true, { minutes: activeCut.targetMinutes, preferences: activeCut.preferences, smooth: activeCut.smooth })}
                 disabled={busy}
-                title="Ask Gemini for a fresh edit with the same length and preferences"
-              >Redo</button>
+                title="Make it again with the same settings. The parts chosen may be different."
+              >Try again</button>
             </div>
           </div>
           {activeCut.overview && <p className="cut-overview">{activeCut.overview}</p>}
           {activeCut.warning && <p className="cut-warning">{activeCut.warning}</p>}
+          <details className="cut-parts">
+            <summary>
+              What's in it: {activeCut.clips.filter((c) => c.type !== 'bridge').length} parts
+              <span className="cut-optional">Click a part to jump to it</span>
+            </summary>
           <ol className="cut-clips">
             {activeCut.clips.map((clip, i) => clip.type === 'bridge' ? (
               <li key={i} className="cut-clip cut-bridge" onClick={() => seekTo(clip.outStart, cutEpisode(activeCut), podcast)}>
                 <span className="segment-time">{formatTime(clip.outStart)}</span>
                 <span className="cut-clip-body">
                   <span className="cut-bridge-text">“{clip.text}”</span>
-                  <span className="cut-clip-source">AI voice transition</span>
+                  <span className="cut-clip-source">Spoken link · AI voice</span>
                 </span>
               </li>
             ) : (
               <li key={i} className="cut-clip" onClick={() => seekTo(clip.outStart, cutEpisode(activeCut), podcast)}>
                 <span className="segment-time">{formatTime(clip.outStart)}</span>
                 <span className="cut-clip-body">
-                  <span className="cut-clip-title">{clip.title || 'Untitled section'}</span>
+                  <span className="cut-clip-title">{clip.title || 'Untitled part'}</span>
                   {clip.reason && <span className="cut-clip-reason">{clip.reason}</span>}
                   <span className="cut-clip-source">
-                    from {formatTime(clip.start)}–{formatTime(clip.end)} of the original
+                    From {formatTime(clip.start)} in the full episode
                   </span>
                 </span>
               </li>
             ))}
           </ol>
+          </details>
         </div>
       )}
 
       {otherCuts.length > 0 && (
         <div className="cut-history">
-          <div className="cut-label">Earlier cuts</div>
+          <div className="cut-label">Your other versions</div>
           {otherCuts.map((c) => (
             <div key={c.cutId} className="cut-history-item">
-              <button className="cut-history-open" onClick={() => setJob(c)}>
-                {c.targetMinutes} min · {formatTime(c.duration)}{c.smooth ? ' · smooth' : ''}{c.preferences ? ` — ${c.preferences}` : ''}
+              <button className="cut-history-open" onClick={() => setJob(c)} title="Show this version">
+                <strong>{c.targetMinutes} minutes</strong>
+                {c.smooth ? ' · spoken links' : ''}{c.preferences ? ` · “${c.preferences}”` : ''}
               </button>
-              <button className="refresh-btn" onClick={() => playEpisode(cutEpisode(c), podcast)} title="Play">▶</button>
-              <button className="refresh-btn" onClick={() => removeCut(c)} title="Delete cut">✕</button>
+              <button className="btn btn-sm btn-outline" onClick={() => playEpisode(cutEpisode(c), podcast)}>
+                {playingCut(c) ? 'Playing' : 'Play'}
+              </button>
+              <button className="btn btn-sm btn-quiet" onClick={() => { if (window.confirm('Delete this version?')) removeCut(c); }}>Delete</button>
             </div>
           ))}
         </div>

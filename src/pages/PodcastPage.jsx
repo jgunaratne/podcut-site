@@ -91,8 +91,8 @@ function PodcastPage() {
     return (
       <div className="page-container">
         <div className="empty-state">
-          <h3>Failed to load podcast</h3>
-          <p>The feed may be unavailable</p>
+          <h3>Couldn't load this podcast</h3>
+          <p>Its feed may be down. Try again in a little while.</p>
         </div>
       </div>
     );
@@ -107,20 +107,24 @@ function PodcastPage() {
           <div className="author">{podcast.author}</div>
           <div className="description" dangerouslySetInnerHTML={{ __html: podcast.description?.replace(/<[^>]*>/g, '') || '' }} />
           <div className="podcast-actions">
-            <button className={`btn ${isFavorited ? 'btn-danger' : 'btn-primary'}`} onClick={toggleFavorite}>
+            <button
+              className={`btn btn-outline ${isFavorited ? 'done' : ''}`}
+              onClick={toggleFavorite}
+              title={isFavorited ? 'Remove from favorites' : undefined}
+            >
               {isFavorited ? (
                 <>
                   <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
                     <path d="M10 17.5l-1.4-1.3C3.7 11.8 1 9.3 1 6.3 1 3.8 3 2 5.5 2c1.5 0 2.9.7 3.8 1.7L10 4.5l.7-.8C11.6 2.7 13 2 14.5 2 17 2 19 3.8 19 6.3c0 3-2.7 5.5-7.6 9.9L10 17.5z" />
                   </svg>
-                  Unfavorite
+                  In favorites
                 </>
               ) : (
                 <>
                   <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
                     <path d="M10 17.5l-1.4-1.3C3.7 11.8 1 9.3 1 6.3 1 3.8 3 2 5.5 2c1.5 0 2.9.7 3.8 1.7L10 4.5l.7-.8C11.6 2.7 13 2 14.5 2 17 2 19 3.8 19 6.3c0 3-2.7 5.5-7.6 9.9L10 17.5z" />
                   </svg>
-                  Favorite
+                  Add to favorites
                 </>
               )}
             </button>

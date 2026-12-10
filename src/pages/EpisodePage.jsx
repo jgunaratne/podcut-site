@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { usePlayer } from '../App.jsx';
-import EngineToggle from '../components/EngineToggle.jsx';
 import TranscriptionPanel from '../components/TranscriptionPanel.jsx';
 import CutPanel, { parseDuration } from '../components/CutPanel.jsx';
 import { formatDuration } from '../utils/format.js';
@@ -194,84 +193,33 @@ function EpisodePage() {
               </div>
             )}
             <div className="episode-detail-actions">
-              <button className="btn btn-primary" onClick={handlePlay}>
+              <button className="btn btn-outline" onClick={handlePlay}>
                 {isPlaying ? (
                   <>
                     <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="3" width="3.5" height="14" rx="1" /><rect x="11.5" y="3" width="3.5" height="14" rx="1" /></svg>
-                    Now Playing
+                    Playing
                   </>
                 ) : (
                   <>
                     <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path d="M6 3.5v13l11-6.5L6 3.5z" /></svg>
-                    Play Episode
+                    Play full episode
                   </>
-                )}
-              </button>
-              <button
-                className={`btn ${transcription ? 'btn-outline done' : transcribing ? 'btn-outline' : 'btn-outline'}`}
-                onClick={handleTranscribe}
-                disabled={!episode.audioUrl || transcribing || transcription?.status === 'completed'}
-              >
-                {transcribing ? (
-                  <>
-                    <span className="spinner spinner-sm" />
-                    Transcribing…
-                  </>
-                ) : transcription?.status === 'failed' ? (
-                  <>
-                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="var(--danger)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M7 3v4H3" /><path d="M17 17v-4h4" /><path d="M3 7a8 8 0 0114-1" /><path d="M17 13a8 8 0 01-14 1" />
-                    </svg>
-                    Retry Transcription
-                  </>
-                ) : transcription?.status === 'completed' ? (
-                  <>
-                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="var(--accent-secondary)" strokeWidth="2" strokeLinecap="round"><path d="M4 10l4 4 8-8" /></svg>
-                    Transcribed
-                  </>
-                ) : (
-                        'Transcribe'
                 )}
               </button>
             </div>
-            {!transcription && (
-              <div className="episode-engine">
-                <EngineToggle kind="transcribe" label="Transcribe with" disabled={transcribing} />
-              </div>
-            )}
           </div>
         </div>
 
-        {/* Description */}
-        {description && (
-          <div className="episode-detail-section">
-            <h3 className="episode-detail-section-title">
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <path d="M3 5h14M3 10h10M3 15h7" />
-              </svg>
-              Episode Notes
-            </h3>
-            <div
-              className={`episode-detail-description ${showFullDesc ? 'expanded' : ''}`}
-              dangerouslySetInnerHTML={{ __html: description }}
-            />
-            {description.length > 400 && (
-              <button className="episode-desc-toggle" onClick={() => setShowFullDesc(!showFullDesc)}>
-                {showFullDesc ? 'Show less' : 'Show more'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Smart cut */}
+        {/* Make it shorter: the main thing to do here */}
         {episode.audioUrl && (
-          <div className="episode-detail-section">
-            <h3 className="episode-detail-section-title">
+          <div className="episode-detail-section episode-detail-main">
+            <h2 className="episode-detail-section-title">
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="M7 6.5L17 15M7 13.5L17 5" />
               </svg>
-              Smart Cut
-            </h3>
+              Make it shorter
+            </h2>
+            <p className="episode-detail-section-intro">Get a shorter version with the best parts, in the order they happen.</p>
             <CutPanel
               episode={episode}
               podcast={podcast}
@@ -282,15 +230,15 @@ function EpisodePage() {
           </div>
         )}
 
-        {/* Transcription */}
-        {(transcription || transcribing || (episode && pendingTranscriptions[episode.id])) && (
-          <div className="episode-detail-section">
-            <h3 className="episode-detail-section-title">
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <path d="M3 5h14M3 10h10M3 15h12" />
-              </svg>
-              Transcription
-            </h3>
+        {/* Transcript and summary */}
+        <div className="episode-detail-section">
+          <h2 className="episode-detail-section-title">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <path d="M3 5h14M3 10h10M3 15h12" />
+            </svg>
+            Transcript and summary
+          </h2>
+          {(transcription?.status === 'completed' || transcribing || pendingTranscriptions[episode.id]) ? (
             <TranscriptionPanel
               transcription={transcription}
               loading={transcribing}
@@ -299,6 +247,38 @@ function EpisodePage() {
               podcast={podcast}
               onRefreshTranscription={handleRefreshTranscription}
             />
+          ) : (
+            <div className="episode-detail-empty">
+              <p>
+                {transcription?.status === 'failed'
+                  ? `The transcript couldn't be made${transcription.error ? ` (${transcription.error})` : ''}.`
+                  : 'Read the episode as text, jump to any moment, or get a quick summary.'}
+              </p>
+              <button className="btn btn-outline" onClick={transcription?.status === 'failed' ? handleRefreshTranscription : handleTranscribe} disabled={!episode.audioUrl}>
+                {transcription?.status === 'failed' ? 'Try again' : 'Get transcript'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Description */}
+        {description && (
+          <div className="episode-detail-section">
+            <h2 className="episode-detail-section-title">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                <path d="M3 5h14M3 10h10M3 15h7" />
+              </svg>
+              About this episode
+            </h2>
+            <div
+              className={`episode-detail-description ${showFullDesc ? 'expanded' : ''}`}
+              dangerouslySetInnerHTML={{ __html: description }}
+            />
+            {description.length > 400 && (
+              <button className="episode-desc-toggle" onClick={() => setShowFullDesc(!showFullDesc)}>
+                {showFullDesc ? 'Show less' : 'Show more'}
+              </button>
+            )}
           </div>
         )}
       </div>

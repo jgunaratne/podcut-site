@@ -18,7 +18,7 @@ function Navbar() {
             <circle cx="9" cy="9" r="6" />
             <path d="M13.5 13.5L17 17" />
           </svg>
-          Discover
+          Search
         </NavLink>
         <NavLink to="/favorites" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -26,12 +26,12 @@ function Navbar() {
           </svg>
           Favorites
         </NavLink>
-        <NavLink to="/voices" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+        <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="7" y="2.5" width="6" height="10" rx="3" />
-            <path d="M4 9.5a6 6 0 0012 0M10 15.5V18" />
+            <circle cx="10" cy="10" r="2.5" />
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" />
           </svg>
-          Voices
+          Settings
         </NavLink>
         </div>
         <button className="nav-link theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
