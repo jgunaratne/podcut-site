@@ -6,16 +6,16 @@ import db from '../db.js';
 // Defaults measured on a Raspberry Pi 5 with Gemini 4 Hydrogen (seconds per unit of scale).
 const DEFAULT_RATE = {
   'cut:planning': 0.75,         // per episode minute (the whole transcript is read)
-  'cut:downloading': 0.03,      // per episode minute
-  'cut:transitions': 0.63,      // per episode minute
-  'cut:voice:gemini': 9,        // per spoken line (design voice + TTS + listen-back)
-  'cut:voice:local': 8,         // per spoken line on the GPU computer (synthesis + listen-back)
-  'cut:voice:elevenlabs': 6,    // per spoken line
+  'cut:downloading': 0.03,      // per episode minute (now runs alongside planning)
+  'cut:joins': 25,              // per cut: write the lines from the joins + fact check
+  'cut:voice:gemini': 4,        // per spoken line (TTS + listen-back, four lines at a time)
+  'cut:voice:local': 16,        // per spoken line on the GPU computer (listen-back overlaps the next take)
+  'cut:voice:elevenlabs': 4,    // per spoken line, two at a time
   'cut:rendering': 2.2,         // per minute of finished cut
-  'cut:rendering:smooth': 3.5,  // loudness levelling costs more
+  'cut:rendering:smooth': 2.0,  // only the spoken lines go through loudnorm
   summary: 1.7,                 // per 10,000 transcript characters
 };
-const MIN_SECONDS = { 'cut:planning': 15, 'cut:transitions': 10, summary: 6, 'cut:downloading': 2 };
+const MIN_SECONDS = { 'cut:planning': 15, 'cut:joins': 8, summary: 6, 'cut:downloading': 2 };
 
 export function recordTiming(kind, seconds, scale = 1) {
   if (!(seconds > 0) || !(scale > 0)) return;

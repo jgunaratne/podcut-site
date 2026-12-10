@@ -266,6 +266,7 @@ feel to read short linking lines in an edited version of the show. Describe the 
 
   return {
     description: voiceId ? `Gemini-designed voice: ${profile.description}` : `Gemini stock voice ${profile.closestStockVoice}`,
+    concurrency: 4, // each line is its own request
     async speak(text, outBase) {
       const outFile = `${outBase}.wav`;
       let lastHeard = '';
@@ -344,18 +345,28 @@ async function openQwenVoice({ sampleFile, sampleText, label, status }) {
     return Buffer.from(await res.arrayBuffer());
   };
 
+  // The GPU computer synthesizes one line at a time (a second request would just queue there and
+  // eat into its timeout), so requests take turns; checking a line by ear overlaps the next take.
+  let gpuTurn = Promise.resolve();
+  const onGpu = (fn) => {
+    const run = gpuTurn.then(fn, fn);
+    gpuTurn = run.catch(() => { });
+    return run;
+  };
+
   // Once the full clone has garbled a line, this sample is likely to garble the rest too.
   let preferXvector = false;
 
   return {
     description: `${status.active} on the GPU computer${status.gpu ? ` (${status.gpu})` : ''}`,
+    concurrency: 2,
     async speak(text, outBase) {
       const outFile = `${outBase}.wav`;
       let lastHeard = '';
       for (let attempt = 1; attempt <= 3; attempt++) {
         // Full clone first; after one bad take, the embedding-only clone.
         const xvector = preferXvector || attempt > 1;
-        const buf = await synth(text, { xvector });
+        const buf = await onGpu(() => synth(text, { xvector }));
         if (buf.length < 500) throw new Error('Voice server returned empty audio');
         fs.writeFileSync(outFile, buf);
         const check = await saysExactly(buf, text).catch(() => ({ ok: true }));
@@ -418,6 +429,7 @@ export async function openVoice({ provider, sampleFile, sampleText, label }) {
       throw new Error('ElevenLabs requires verification for this voice clone');
     }
     return {
+      concurrency: 2,
       async speak(text, outBase, ctx = {}) {
         const res = await fetch(`${ELEVEN_BASE}/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
           method: 'POST',

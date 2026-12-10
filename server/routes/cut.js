@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import db from '../db.js';
 import { buildIndexedTranscript, fitRanges, clipsDuration, extendClips, adSegments, formatTime } from '../lib/cutPlanner.js';
 import { cachedAudioPath, keepAudio } from '../lib/audioCache.js';
-import { downloadAudio, renderCut, snapClipsToPauses, VOICE_TAIL_SEC, probeDuration, extractSample, SMOOTH_GAP_SEC } from '../lib/audio.js';
+import { downloadAudio, renderCut, snapClipsToPauses, VOICE_TAIL_SEC, probeDuration, extractSample, measureLoudness, SMOOTH_GAP_SEC } from '../lib/audio.js';
 import { CLIP_GAP_SEC } from '../lib/cutPlanner.js';
 import { openVoice, resolveVoice } from '../lib/voice.js';
 import os from 'os';
@@ -72,7 +72,7 @@ const PLAN_SCHEMA = {
   propertyOrdering: ['adBreaks', 'arc', 'overview', 'sections'],
 };
 
-const TRANSITION_SCHEMA = {
+const SPEAKER_SCHEMA = {
   type: 'OBJECT',
   properties: {
     mainSpeaker: { type: 'STRING' },
@@ -87,6 +87,14 @@ const TRANSITION_SCHEMA = {
         required: ['startSegment', 'endSegment'],
       },
     },
+  },
+  required: ['mainSpeaker', 'voiceSamples'],
+  propertyOrdering: ['mainSpeaker', 'mainSpeakerRole', 'mainSpeakerLabel', 'otherNamesForMainSpeaker', 'voiceSamples'],
+};
+
+const JOINS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
     transitions: {
       type: 'ARRAY',
       items: {
@@ -96,8 +104,7 @@ const TRANSITION_SCHEMA = {
       },
     },
   },
-  required: ['mainSpeaker', 'voiceSamples', 'transitions'],
-  propertyOrdering: ['mainSpeaker', 'mainSpeakerRole', 'mainSpeakerLabel', 'otherNamesForMainSpeaker', 'voiceSamples', 'transitions'],
+  required: ['transitions'],
 };
 
 const MIN_MINUTES = 1;
@@ -247,28 +254,18 @@ function speaksAsSelf(line) {
 }
 
 /**
- * Second pass for smooth cuts: Gemini decides which joins need a spoken bridge and writes it as a
- * neutral, third-person narrator line, and points at a clean stretch of the host talking alone
- * for the voice to be based on.
+ * For smooth cuts: who the transition lines are read by, and clean stretches of them talking alone
+ * for the voice to be based on. Needs only the transcript, so it runs alongside planning.
  */
-async function planTransitions({ segments, clips, episodeTitle, podcastTitle, podcastAuthor }) {
-  const joins = clips.slice(1).map((clip, k) => {
-    const prev = clips[k];
-    const skipped = textOf(segments, prev.endSegment + 1, clip.startSegment - 1);
-    return `JOIN before clip ${k + 1} (${formatTime(prev.end)} → ${formatTime(clip.start)}, ${formatTime(clip.start - prev.end)} skipped)
-  End of previous clip: "…${textOf(segments, prev.endSegment - 3, prev.endSegment).slice(-400)}"
-  Skipped material (excerpt): "${skipped.slice(0, 1200)}${skipped.length > 1200 ? '…' : ''}"
-  Start of next clip: "${textOf(segments, clip.startSegment, clip.startSegment + 3).slice(0, 400)}…"`;
-  }).join('\n\n');
-
+async function pickSpeaker({ segments, episodeTitle, podcastTitle, podcastAuthor }) {
   const hasLabels = segments.some((seg) => seg.speaker);
-  const prompt = `You are finishing an edited, shortened version of a podcast episode so it sounds seamless.
-The edit keeps ${clips.length} clips from the original; the joins between them are listed below.
+  const prompt = `You are preparing an edited, shortened version of a podcast episode. Short linking lines will be
+read between its clips in a cloned voice; choose whose voice, and where to sample it.
 
 PODCAST: ${podcastTitle || 'Unknown'}${podcastAuthor ? ` (by ${podcastAuthor})` : ''}
 EPISODE: ${episodeTitle || 'Untitled'}
 
-TASK 1 — whose voice. The transition lines are read in the voice of the show's HOST whenever there is one:
+TASK 1 — whose voice. The linking lines are read in the voice of the show's HOST whenever there is one:
 the person who presents the show — opens it, introduces themselves and the guests, asks the questions,
 reads the ads. The podcast's author often names them. With co-hosts, choose the lead host (the one who
 opens the episode). Set mainSpeakerRole to "host".
@@ -279,38 +276,18 @@ Return their name as mainSpeaker ("" if never stated), the speaker label the tra
 referred to (first name, nickname, "the host") in otherNamesForMainSpeaker. The person chosen here is
 called the MAIN SPEAKER below.
 
-TASK 2 — voice samples. The transition lines will be read in the MAIN SPEAKER's cloned voice. Give up to
-three candidate runs of transcript lines, best first, each 8–15 seconds long, where ONLY the main speaker
-is talking — clearly, in a normal speaking voice, with no music, ads, laughter, other voices or cross-talk.
-Every line in a run must carry the main speaker's label. Prefer runs from the body of the episode over
-the cold open (which may be a clip of a guest). Return startSegment and endSegment (inclusive line
-numbers) for each.
-
-TASK 3 — transitions. For each join decide whether a listener would be confused or jolted by the jump.
-If so, write ONE short line (6–20 words) to play before the next clip. Because it is heard in the main
-speaker's own voice, it must never mention the main speaker at all — not by name, not as "the host",
-not as he/she — and never use first-person words (I, me, my, we, us, our, let's). Talk about the topic,
-or about the other people by name, e.g. "Next: why separate accounts left Sabrina afraid to spend." or
-"Two months later, an update from Chris and Sabrina."
-Rules, all mandatory:
-- Signpost the topic of the next clip; don't summarise it. Do NOT add facts, opinions, claims, quotes or
-  jokes. No numbers, amounts, dates or time spans ("two months later", "$2,000") unless the next clip
-  itself says them word for word.
-- Never put words in anyone's mouth or paraphrase them as if quoting.
-- No mention of editing, cutting, AI or "this version".
-- If the join already flows naturally, return an empty string for it. Most joins should stay empty;
-  only bridge real topic jumps.
-Return one entry per join, with "before" set to the clip number after the join.
-
-JOINS:
-${joins}
+TASK 2 — voice samples. Give up to three candidate runs of transcript lines, best first, each 8–15 seconds
+long, where ONLY the main speaker is talking — clearly, in a normal speaking voice, with no music, ads,
+laughter, other voices or cross-talk. Every line in a run must carry the main speaker's label. Prefer runs
+from the body of the episode over the cold open (which may be a clip of a guest). Return startSegment and
+endSegment (inclusive line numbers) for each.
 
 FULL TRANSCRIPT (each line is "[line] [start–end] ${hasLabels ? 'Speaker: ' : ''}text"):
 ${buildIndexedTranscript(segments, undefined, { speakers: hasLabels })}`;
 
   const plan = await generateJSON({
-    model: CUT_MODEL, location: CUT_LOCATION, label: 'cut transitions',
-    input: prompt, schema: TRANSITION_SCHEMA, config: { temperature: 0.4 },
+    model: CUT_MODEL, location: CUT_LOCATION, label: 'cut speaker',
+    input: prompt, schema: SPEAKER_SCHEMA, config: { temperature: 0.2 },
   });
 
   // Clamp each candidate voice sample to 6–15 s of real segments.
@@ -330,14 +307,69 @@ ${buildIndexedTranscript(segments, undefined, { speakers: hasLabels })}`;
   const samples = [...candidates.filter((c) => c.theirs), ...candidates.filter((c) => !c.theirs)];
   if (!samples.length) throw new Error('Gemini did not pick a voice sample');
 
-  // Lines play in the main speaker's voice, so they must not mention that person or say "I"/"we".
-  const mainNames = [plan.mainSpeaker, ...(plan.otherNamesForMainSpeaker || [])]
+  const otherNames = (plan.otherNamesForMainSpeaker || []).map((n) => String(n || '').trim()).filter(Boolean);
+  const names = [plan.mainSpeaker, ...otherNames]
     .flatMap((n) => String(n || '').split(/\s+/))
     .map((w) => w.replace(/[^\p{L}'-]/gu, '').toLowerCase())
     .filter((w) => w.length > 2 && !NOT_NAMES.has(w));
+  return { mainSpeaker: plan.mainSpeaker || '', role: plan.mainSpeakerRole || 'host', otherNames, names, samples };
+}
+
+/**
+ * Second pass for smooth cuts, once the clips are chosen: decide which joins need a spoken bridge
+ * and write each as a neutral, third-person narrator line. Sees only the text around each join,
+ * so a fast model handles it; every line is then fact-checked against the transcript.
+ */
+async function writeTransitions({ segments, clips, speaker, overview, episodeTitle, podcastTitle, podcastAuthor }) {
+  const joins = clips.slice(1).map((clip, k) => {
+    const prev = clips[k];
+    const skipped = textOf(segments, prev.endSegment + 1, clip.startSegment - 1);
+    return `JOIN before clip ${k + 1} (${formatTime(prev.end)} → ${formatTime(clip.start)}, ${formatTime(clip.start - prev.end)} skipped)
+  Previous clip: ${prev.title || '(untitled)'}
+  End of previous clip: "…${textOf(segments, prev.endSegment - 3, prev.endSegment).slice(-400)}"
+  Skipped material (excerpt): "${skipped.slice(0, 1200)}${skipped.length > 1200 ? '…' : ''}"
+  Next clip: ${clip.title || '(untitled)'}
+  Start of next clip: "${textOf(segments, clip.startSegment, clip.startSegment + 3).slice(0, 400)}…"`;
+  }).join('\n\n');
+
+  const who = speaker.mainSpeaker
+    ? `${speaker.mainSpeaker}${speaker.otherNames.length ? ` (also called ${speaker.otherNames.join(', ')})` : ''}`
+    : 'the show\'s host';
+  const prompt = `You are finishing an edited, shortened version of a podcast episode so it sounds seamless.
+The edit keeps ${clips.length} clips from the original; the joins between them are listed below.
+
+PODCAST: ${podcastTitle || 'Unknown'}${podcastAuthor ? ` (by ${podcastAuthor})` : ''}
+EPISODE: ${episodeTitle || 'Untitled'}
+${overview ? `WHAT THE EDIT COVERS: ${overview}\n` : ''}
+The lines are read in the voice of ${who}, called the MAIN SPEAKER below.
+
+For each join decide whether a listener would be confused or jolted by the jump. If so, write ONE short
+line (6–20 words) to play before the next clip. Because it is heard in the main speaker's own voice, it
+must never mention the main speaker at all — not by name, not as "the host", not as he/she — and never use
+first-person words (I, me, my, we, us, our, let's). Talk about the topic, or about the other people by name,
+e.g. "Next: why separate accounts left Sabrina afraid to spend." or "Two months later, an update from Chris and Sabrina."
+Rules, all mandatory:
+- Signpost the topic of the next clip; don't summarise it. Do NOT add facts, opinions, claims, quotes or
+  jokes. No numbers, amounts, dates or time spans ("two months later", "$2,000") unless the next clip
+  itself says them word for word.
+- Never put words in anyone's mouth or paraphrase them as if quoting.
+- No mention of editing, cutting, AI or "this version".
+- If the join already flows naturally, return an empty string for it. Most joins should stay empty;
+  only bridge real topic jumps.
+Return one entry per join, with "before" set to the clip number after the join.
+
+JOINS:
+${joins}`;
+
+  const plan = await generateJSON({
+    model: MODELS.joins, label: 'cut transitions',
+    input: prompt, schema: JOINS_SCHEMA, config: { temperature: 0.4 },
+  });
+
+  // Lines play in the main speaker's voice, so they must not mention that person or say "I"/"we".
   const mentionsMain = (line) => {
-    const words = line.toLowerCase().replace(/[\u2018\u2019]/g, "'").split(/[^\p{L}'-]+/u).map((w) => w.replace(/'s$/, ''));
-    return words.some((w) => mainNames.includes(w)) || /\bthe (host|hosts|presenter|interviewer)\b/i.test(line);
+    const words = line.toLowerCase().replace(/[‘’]/g, "'").split(/[^\p{L}'-]+/u).map((w) => w.replace(/'s$/, ''));
+    return words.some((w) => speaker.names.includes(w)) || /\bthe (host|hosts|presenter|interviewer)\b/i.test(line);
   };
 
   const lines = new Map();
@@ -352,7 +384,7 @@ ${buildIndexedTranscript(segments, undefined, { speakers: hasLabels })}`;
     lines.set(i, line);
   }
   await dropUnsupported(lines, segments, clips);
-  return { lines, mainSpeaker: plan.mainSpeaker || '', role: plan.mainSpeakerRole || 'host', samples };
+  return lines;
 }
 
 
@@ -521,6 +553,47 @@ async function audioForCut(cutId, { episodeId, audioUrl, episodeTitle, segments,
   }
 }
 
+/** Mark a promise's failure as handled for now; it is still awaited (and its error seen) later. */
+const later = (promise) => { promise.catch(() => { }); return promise; };
+
+/** Read the transition lines, several at once where the voice allows it. */
+async function speakLines(cutId, voice, lines, segments, clips, workDir) {
+  const bridges = new Map(); // clip index → { text, file, duration }
+  const queue = [...lines];
+  let skipped = 0;
+  let voiceStuck = false;
+  const worker = async () => {
+    while (queue.length) {
+      const [i, line] = queue.shift();
+      if (voiceStuck) { skipped++; continue; }
+      const prev = clips[i - 1];
+      const next = clips[i];
+      try {
+        const file = await voice.speak(line, path.join(workDir, `bridge-${i}`), {
+          previousText: textOf(segments, prev.endSegment - 2, prev.endSegment).slice(-300),
+          nextText: textOf(segments, next.startSegment, next.startSegment + 2).slice(0, 300),
+        });
+        bridges.set(i, { text: line, file, duration: await probeDuration(file) });
+      } catch (err) {
+        // One bad take shouldn't cost the other transitions; that join just stays a plain fade.
+        skipped++;
+        console.warn(`[cut ${cutId}] Transition before clip ${i} skipped: ${err.message}`);
+        // A timeout means the voice server is wedged (it runs one job at a time and keeps going
+        // after we hang up), so every later line would just wait out the timeout too.
+        if (err.name === 'TimeoutError' && !voiceStuck) {
+          voiceStuck = true;
+          console.warn(`[cut ${cutId}] Voice server timed out; skipping the remaining transitions`);
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(voice.concurrency || 1, lines.size) }, worker));
+  let warning = null;
+  if (voiceStuck) warning = `Spoken transitions were skipped because the voice server stopped responding (${skipped} of ${lines.size}).`;
+  else if (skipped) warning = `${skipped} spoken transition(s) were skipped because the voice didn't read them cleanly.`;
+  return { bridges, warning };
+}
+
 async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegments, transcriptSec, targetSec, preferences, episodeTitle, podcastTitle, podcastAuthor, smooth, engine }) {
   let segments = transcriptSegments;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `podcut-${cutId}-`));
@@ -530,17 +603,22 @@ async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegm
   // Rough guess at spoken lines until the transitions are written (about one per three clips).
   const guessLines = Math.max(1, Math.round(cutMin / 3));
   const voiceKind = smooth ? `cut:voice:${(await resolveVoice(engine).catch(() => ({}))).provider || 'gemini'}` : null;
+  // Choosing the host's voice and setting it up run alongside planning, so the stages after
+  // planning are only the work that needs the chosen clips.
   startProgress(cutId, {
-    planning: { kind: 'cut:planning', scale: episodeMin, sec: estimate('cut:planning', episodeMin) },
     downloading: { kind: 'cut:downloading', scale: episodeMin, sec: estimate('cut:downloading', episodeMin) },
+    planning: { kind: 'cut:planning', scale: episodeMin, sec: estimate('cut:planning', episodeMin) },
     ...(smooth ? {
-      transitions: { kind: 'cut:transitions', scale: episodeMin, sec: estimate('cut:transitions', episodeMin) },
+      transitions: { kind: 'cut:joins', scale: 1, sec: estimate('cut:joins', 1) },
       voice: { kind: voiceKind, scale: guessLines, sec: estimate(voiceKind, guessLines) },
     } : {}),
     rendering: { kind: smooth ? 'cut:rendering:smooth' : 'cut:rendering', scale: cutMin, sec: estimate(smooth ? 'cut:rendering:smooth' : 'cut:rendering', cutMin) },
   });
+
+  let voiceP = null;
   try {
-    // Audio first: the plan's timestamps have to match the file that gets cut.
+    // Audio first: the plan's timestamps have to match the file that gets cut. Usually it's the
+    // copy kept from transcription, so this is instant.
     setStage(cutId, 'downloading');
     const source = await audioForCut(cutId, { episodeId, audioUrl, episodeTitle, segments, transcriptSec, workDir });
     const episodeFile = source.file;
@@ -548,55 +626,38 @@ async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegm
 
     setStage(cutId, 'planning');
     console.log(`[cut ${cutId}] Planning ${Math.round(targetSec / 60)}-min cut with ${CUT_MODEL}${smooth ? ' (smooth)' : ''}…`);
+    // Choosing the host's voice and setting it up don't depend on the chosen clips: run them alongside planning.
+    const speakerP = smooth ? later(pickSpeaker({ segments, episodeTitle, podcastTitle, podcastAuthor })) : null;
+    voiceP = smooth ? later((async () => {
+      const speaker = await speakerP;
+      const { provider, detail } = await resolveVoice(engine);
+      if (!provider) throw new Error(detail || 'No transition voice is available');
+      const who = speaker.mainSpeaker ? `${speaker.mainSpeaker}${speaker.role === 'host' ? ', the host' : ''}` : '';
+      const sample = await pickVoiceSample(episodeFile, speaker.samples, workDir, who);
+      console.log(`[cut ${cutId}] Voice: ${speaker.mainSpeaker || 'unnamed'} (${speaker.role === 'host' ? 'host' : 'most talkative, no host'}), sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
+      return openVoice({ provider, sampleFile: sample.file, sampleText: sample.text, label: cutId });
+    })()) : null;
+
     const planned = await planCut({ segments, targetSec, preferences, episodeTitle, reserve: smooth });
     let { clips } = planned;
     const { overview, blocked } = planned;
     console.log(`[cut ${cutId}] Avoiding ${blocked.size} ad/promo lines (${planned.adBreaks} ad breaks)`);
+    // Loudness of the kept audio, for levelling the transition lines to match (smooth only).
+    const loudnessP = smooth ? later(measureLoudness(episodeFile, clips)) : null;
 
     // Spoken bridges (optional)
-    const bridges = new Map(); // clip index → { text, file, duration }
+    let bridges = new Map(); // clip index → { text, file, duration }
     if (smooth && clips.length > 1) {
       try {
         setStage(cutId, 'transitions');
-        const t = await planTransitions({ segments, clips, episodeTitle, podcastTitle, podcastAuthor });
-        const { provider, detail: voiceDetail } = await resolveVoice(engine);
-        replan(cutId, 'voice', t.lines.size ? `cut:voice:${provider || 'gemini'}` : null, t.lines.size);
-        if (t.lines.size) {
+        const speaker = await speakerP;
+        const lines = await writeTransitions({ segments, clips, speaker, overview, episodeTitle, podcastTitle, podcastAuthor });
+        const { provider } = await resolveVoice(engine);
+        replan(cutId, 'voice', lines.size ? `cut:voice:${provider || 'gemini'}` : null, lines.size);
+        if (lines.size) {
           setStage(cutId, 'voice');
-          if (!provider) throw new Error(voiceDetail || 'No transition voice is available');
-          const sample = await pickVoiceSample(episodeFile, t.samples, workDir, t.mainSpeaker ? `${t.mainSpeaker}${t.role === 'host' ? ', the host' : ''}` : '');
-          console.log(`[cut ${cutId}] Voice: ${t.mainSpeaker || 'unnamed'} (${t.role === 'host' ? 'host' : 'most talkative, no host'}), sample ${formatTime(sample.start)}–${formatTime(sample.end)}, via ${provider}`);
-          const voice = await openVoice({ provider, sampleFile: sample.file, sampleText: sample.text, label: cutId });
-          try {
-            let skipped = 0;
-            let voiceStuck = false;
-            for (const [i, line] of t.lines) {
-              if (voiceStuck) { skipped++; continue; }
-              const prev = clips[i - 1];
-              const next = clips[i];
-              try {
-                const file = await voice.speak(line, path.join(workDir, `bridge-${i}`), {
-                  previousText: textOf(segments, prev.endSegment - 2, prev.endSegment).slice(-300),
-                  nextText: textOf(segments, next.startSegment, next.startSegment + 2).slice(0, 300),
-                });
-                bridges.set(i, { text: line, file, duration: await probeDuration(file) });
-              } catch (err) {
-                // One bad take shouldn't cost the other transitions; that join just stays a plain fade.
-                skipped++;
-                console.warn(`[cut ${cutId}] Transition before clip ${i} skipped: ${err.message}`);
-                // A timeout means the voice server is wedged (it runs one job at a time and keeps going
-                // after we hang up), so every later line would just wait out the timeout too.
-                if (err.name === 'TimeoutError') {
-                  voiceStuck = true;
-                  console.warn(`[cut ${cutId}] Voice server timed out; skipping the remaining transitions`);
-                }
-              }
-            }
-            if (voiceStuck) warning = `Spoken transitions were skipped because the voice server stopped responding (${skipped} of ${t.lines.size}).`;
-            else if (skipped) warning = `${skipped} spoken transition(s) were skipped because the voice didn't read them cleanly.`;
-          } finally {
-            await voice.close();
-          }
+          const voice = await voiceP;
+          ({ bridges, warning } = await speakLines(cutId, voice, lines, segments, clips, workDir));
           console.log(`[cut ${cutId}] ${bridges.size} voice transitions via ${voice.description || provider}`);
         }
       } catch (err) {
@@ -642,6 +703,7 @@ async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegm
     const outFile = path.join(CUTS_DIR, `${cutId}.mp3`);
     await renderCut(episodeFile, items, outFile, {
       smooth,
+      sourceLoudness: loudnessP ? await loudnessP.catch(() => null) : null,
       comment: bridges.size ? 'Edited by PodCut. Contains AI-generated voice transitions.' : 'Edited by PodCut.',
     });
     const duration = await probeDuration(outFile).catch(() => t);
@@ -656,6 +718,10 @@ async function processCut(cutId, { episodeId, audioUrl, segments: transcriptSegm
     console.error(`[cut ${cutId}] Failed:`, err.message);
     db.prepare(`UPDATE cuts SET status = 'failed', error = ? WHERE id = ?`).run(err.message || 'Cut failed', cutId);
   } finally {
+    // The voice set up alongside planning may still be starting (or never have been needed):
+    // let it finish and release it, then clear the working files.
+    const voice = voiceP && await voiceP.catch(() => null);
+    if (voice) await voice.close().catch(() => { });
     fs.rm(workDir, { recursive: true, force: true }, () => { });
   }
 }

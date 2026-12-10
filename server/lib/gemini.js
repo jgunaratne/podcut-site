@@ -17,6 +17,8 @@ export const MODELS = {
   tts: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts',
   // Quick listen-back that checks each generated transition says exactly its line.
   check: process.env.GEMINI_CHECK_MODEL || 'gemini-3.5-flash',
+  // Writes the short spoken lines for a cut's joins from excerpts around each join (small input).
+  joins: process.env.GEMINI_JOINS_MODEL || 'gemini-3.5-flash',
 };
 
 export const geminiMode = () =>

@@ -83,6 +83,28 @@ export function extractSample(inputFile, start, end, outFile) {
   ]).then(() => outFile);
 }
 
+/**
+ * Integrated loudness (LUFS) of the audio a cut keeps, from up to 8 stretches of 20 s spread
+ * across the clips. Fast: ffmpeg seeks to each and reads only those seconds. Null if unmeasurable.
+ */
+export async function measureLoudness(file, clips) {
+  const step = Math.max(1, clips.length / 8);
+  const picks = [];
+  for (let k = 0; k < clips.length && picks.length < 8; k += step) picks.push(clips[Math.floor(k)]);
+  const args = ['-hide_banner', '-nostats'];
+  for (const c of picks) {
+    const len = Math.min(20, c.end - c.start);
+    args.push('-ss', (c.start + (c.end - c.start - len) / 2).toFixed(3), '-t', len.toFixed(3), '-i', file);
+  }
+  const inputs = picks.map((_, i) => `[${i}:a]`).join('');
+  args.push('-filter_complex', `${inputs}concat=n=${picks.length}:v=0:a=1,ebur128=framelog=verbose`, '-f', 'null', '-');
+  const out = await runFfmpeg(args);
+  const m = [...out.matchAll(/I:\s+(-?[\d.]+) LUFS/g)].at(-1);
+  const lufs = m ? Number(m[1]) : NaN;
+  // Silence measures as -70; anything that quiet isn't a useful level to match.
+  return Number.isFinite(lufs) && lufs > -50 ? lufs : null;
+}
+
 /** Pauses (≥ minSec below noiseDb) in [from, from + dur) of a file, in file time. */
 async function pausesIn(file, from, dur, { noiseDb = -35, minSec = 0.18 } = {}) {
   const start = Math.max(0, from);
@@ -157,15 +179,20 @@ export async function snapClipsToPauses(file, clips) {
   return out;
 }
 
+const TARGET_LUFS = -16;
+const MAX_GAIN_DB = 6; // most a quiet episode is turned up
+
 /**
  * Stitch items into one MP3. Each item is { file, start?, end?, duration? } — an episode clip
  * (file + range) or a whole generated file with its probed duration (a voice transition). Every item is its own
  * seeked input so ffmpeg never buffers the whole episode.
  *
- * smooth: longer fades, a slightly longer pause, and per-item loudness levelling so
- * cloned transition lines sit at the same volume as the real audio.
+ * smooth: longer fades, a slightly longer pause, and loudness levelling so cloned transition
+ * lines sit at the same volume as the real audio. With sourceLoudness (the episode's measured
+ * LUFS), the episode audio gets one fixed gain to the target and only the short generated lines
+ * go through loudnorm, which is slow (it works at 192 kHz). Without it, every item is levelled.
  */
-export function renderCut(inputFile, items, outFile, { smooth = false, comment = '' } = {}) {
+export function renderCut(inputFile, items, outFile, { smooth = false, sourceLoudness = null, comment = '' } = {}) {
   // Back-compat: plain clips { start, end } refer to inputFile.
   const list = items.map((it) => (it.file ? it : { ...it, file: inputFile }));
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
@@ -176,13 +203,18 @@ export function renderCut(inputFile, items, outFile, { smooth = false, comment =
   const fadeIn = smooth ? 0.12 : 0.04;
   const fadeOut = smooth ? 0.3 : 0.12;
   const gap = smooth ? SMOOTH_GAP_SEC : CLIP_GAP_SEC;
+  const levelEach = smooth && !Number.isFinite(sourceLoudness);
+  const gainDb = smooth && !levelEach ? Math.min(MAX_GAIN_DB, TARGET_LUFS - sourceLoudness) : 0;
+  const loudnorm = `loudnorm=I=${TARGET_LUFS}:TP=-1.5:LRA=11`;
   const parts = list.map((it, i) => {
+    const generated = it.start == null;
     const chain = [];
-    if (smooth) chain.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+    if (levelEach || (smooth && generated)) chain.push(loudnorm);
+    else if (Math.abs(gainDb) >= 0.1) chain.push(`volume=${gainDb.toFixed(2)}dB`);
     chain.push('aresample=44100', 'aformat=sample_fmts=fltp:channel_layouts=stereo', 'asetpts=PTS-STARTPTS');
     chain.push(`afade=t=in:st=0:d=${fadeIn}`);
     let dur = it.duration ?? (it.end - it.start);
-    if (it.start == null) {
+    if (generated) {
       // A generated voice line can stop right on its last syllable: add a beat of silence so the
       // fade-out falls on that, not on the word.
       chain.push(`apad=pad_dur=${VOICE_TAIL_SEC}`);
@@ -193,7 +225,9 @@ export function renderCut(inputFile, items, outFile, { smooth = false, comment =
     return `[${i}:a]${chain.join(',')}[c${i}]`;
   });
   const concatIn = list.map((_, i) => `[c${i}]`).join('');
-  const filter = `${parts.join(';')};${concatIn}concat=n=${list.length}:v=0:a=1[out]`;
+  // Turning a quiet episode up can push its peaks over full scale: a limiter catches them.
+  const limit = gainDb > 0 ? ',alimiter=limit=0.84:level=false' : '';
+  const filter = `${parts.join(';')};${concatIn}concat=n=${list.length}:v=0:a=1${limit}[out]`;
   args.push('-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k');
   if (comment) args.push('-metadata', `comment=${comment}`);
   args.push(outFile);

@@ -30,7 +30,8 @@ npm run dev            # API on :3001, Vite dev server alongside it
 | `VERTEX_LOCATION` | Vertex AI region (e.g. `us-central1`) |
 | `VERTEX_CUT_LOCATION` | Optional Vertex region for the cut model (e.g. `global`) |
 | `GEMINI_MODEL` | Summary model (default `gemini-4-hydrogen`; `VERTEX_MODEL` also accepted) |
-| `GEMINI_CUT_MODEL` | Model that plans smart cuts and writes transitions (default `gemini-4-hydrogen`; `VERTEX_CUT_MODEL` also accepted) |
+| `GEMINI_CUT_MODEL` | Model that plans smart cuts, picks the host's voice and fact-checks transitions (default `gemini-4-hydrogen`; `VERTEX_CUT_MODEL` also accepted) |
+| `GEMINI_JOINS_MODEL` | Model that writes the spoken transition lines from the text around each join (default `gemini-3.5-flash`) |
 | `GEMINI_TRANSCRIBE_MODEL` | Model that transcribes audio when there is no GPU server (default `gemini-4-hydrogen`) |
 | `GEMINI_TTS_MODEL` | Speech model for Gemini transition voices (default `gemini-3.8-flash-tts`) |
 | `TRANSCRIBE_ENGINE` | `auto` (default: GPU server if reachable, else Gemini), `gpu` or `gemini` |
